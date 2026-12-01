@@ -57,3 +57,17 @@ test('honors the branch timezone and uses quoted travel time only in calculated 
   assert.equal(orderTimes(info, 'pickup', 50, instant).estimate, '10:30');
   assert.equal(orderTimes({...info, timezone: 'Asia/Yekaterinburg'}, 'pickup', 50, instant).estimate, '12:30');
 });
+
+test('a 24-hour branch keeps ASAP available across local midnight', () => {
+  const time = orderTimes(moscow, 'delivery', null, now('2026-12-01T20:45:00Z'));
+  assert.equal(time.asap, true);
+  assert.equal(time.estimate, '00:50');
+  assert.equal(time.isAvailable('2026-12-02T00:45:00'), true);
+});
+
+test('maintenance from the branch bootstrap hides available order times', () => {
+  const time = orderTimes({...moscow, maintenance: {enabled: true}}, 'pickup', null, now('2026-12-01T10:00:00Z'));
+  assert.equal(time.maintenance, true);
+  assert.equal(time.isAvailable(null), false);
+  assert.equal(time.days.every(day => day.times.length === 0), true);
+});

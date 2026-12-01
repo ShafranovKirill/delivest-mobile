@@ -10,6 +10,7 @@ export type BranchSchedule = {
   working_hours?: Record<string, OrderDayHours> | null;
   special_hours?: Record<string, OrderDayHours> | null;
   intake?: {mode?: string; extra_minutes?: number | null} | null;
+  maintenance?: {enabled?: boolean} | null;
   timing_mode?: string | null;
   fixed_delivery_minutes?: number | null;
   delivery_time?: number | null;
@@ -52,7 +53,7 @@ function windowFor(info: BranchSchedule, day: number) {
   const exception = info.special_hours?.[dateKey(day)];
   const row = exception ?? weekly?.[weekdays[new Date(day * 60_000).getUTCDay()]];
   if (!row) return hasWeek ? null : {start: day, end: day + dayMinutes, explicit: false, continuous: true};
-  if (!row.enabled) return null;
+  if (String(row.enabled) !== 'true') return null;
   const open = parseClock(row.open) ?? 0;
   const cutoff = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.order_until ?? '') ? parseClock(row.order_until) : null;
   const end = cutoff ?? parseClock(row.close) ?? dayMinutes;
@@ -86,18 +87,34 @@ export function orderTimes(
     : onlyPickup ? Math.max(20, Math.round(fixed / 2)) : fixed;
   const earliest = Math.ceil(at) + lead;
   const eta = Math.ceil(earliest / 10) * 10;
-  const paused = info.intake?.mode === 'paused';
-  const windows = paused ? [] : [-1, 0, 1, 2].map(offset => windowFor(info, today + offset * dayMinutes));
-  const matching = windows.find(window => window && at >= window.start && at < window.end &&
-    (window.explicit || earliest < window.end));
-  const estimate = matching ? clockLabel(matching.explicit || eta < matching.end ? eta : earliest) : null;
+  const maintenance = info.maintenance?.enabled === true;
+  const paused = maintenance || info.intake?.mode === 'paused';
+  const windows = paused
+    ? []
+    : [-1, 0, 1, 2].flatMap(offset => {
+        const window = windowFor(info, today + offset * dayMinutes);
+        return window ? [window] : [];
+      });
+  const currentWindows = windows.filter(({start, end}) => at >= start && at < end);
+  const explicitNow = currentWindows.some(window => window.explicit);
+  const continuous = !Object.keys(info.working_hours ?? {}).length &&
+    !Object.keys(info.special_hours ?? {}).length;
+  const intervals = !paused && continuous
+    ? [{start: earliest, end: today + 3 * dayMinutes}]
+    : windows.map(window => ({
+        start: Math.max(earliest, window.start + (window.continuous ? 0 : lead)),
+        end: window.end,
+      }));
+  const asap = currentWindows.length > 0 &&
+    (explicitNow || intervals.some(({start, end}) => earliest >= start && earliest < end));
+  const canRound = explicitNow || intervals.some(({start, end}) => earliest >= start && eta < end);
+  const estimate = asap ? clockLabel(canRound ? eta : earliest) : null;
 
   const days = [0, 1, 2].map(offset => {
     const day = today + offset * dayMinutes;
     const ranges: Array<{start: number; end: number}> = [];
-    for (const window of windows) {
-      if (!window) continue;
-      const start = Math.max(day, earliest, window.start + (window.continuous ? 0 : lead));
+    for (const window of intervals) {
+      const start = Math.max(day, window.start);
       const end = Math.min(window.end, day + dayMinutes);
       if (start >= end) continue;
       const previous = ranges.at(-1);
@@ -119,10 +136,11 @@ export function orderTimes(
   });
 
   return {
-    asap: estimate !== null,
+    asap,
     estimate,
     lead,
     paused,
+    maintenance,
     days,
     isAvailable(value: string | null) {
       if (value === null) return estimate !== null;
