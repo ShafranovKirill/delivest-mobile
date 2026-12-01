@@ -83,6 +83,9 @@ android {
         buildConfigField "String", "PROFILE_ENVIRONMENT", JsonOutput.toJson(profile.environment)
         buildConfigField "String", "API_URL", JsonOutput.toJson(diagnosticApiUrl)
         buildConfigField "String", "REGISTRY_APP_ID", JsonOutput.toJson(registryAppId)
+        buildConfigField "boolean", "STAGE_DIAGNOSTICS", (profile.environment == "test" &&
+            providers.environmentVariable("DELIVEST_BUILD_TYPE").orNull == "debug" &&
+            providers.environmentVariable("DELIVEST_STAGE_DIAGNOSTICS").orNull == "1").toString()
         manifestPlaceholders = [delivestLinkHost: profile.android.linkHost]
         buildConfigField "String", "LINK_HOST", JsonOutput.toJson(profile.android.linkHost)
         buildConfigField "String", "PUSH_PROJECT_ID", JsonOutput.toJson(profile.android.pushProjectId)

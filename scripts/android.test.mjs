@@ -70,6 +70,9 @@ test('rejects unsupported schema before later fields', () => check(p => { p.sche
 test('requires an HTTPS origin', () => check(p => { p.apiUrl = 'https://api.sample.example/path'; }, /apiUrl/));
 test('requires test package suffix', () => check(p => { p.android.applicationId = 'ru.delivest.sample'; }, /\.test/));
 test('forbids test suffix for production', () => check(p => { p.environment = 'production'; }, /\.test/));
+test('requires a public Android registration for production', () => {
+  check(p => { p.environment = 'production'; p.android.applicationId = 'ru.delivest.sample'; }, /registryAppId/);
+});
 test('names android.applicationId for environment mismatch', () => check(p => { p.android.applicationId = 'ru.delivest.sample'; }, /android\.applicationId/));
 test('rejects versionCode above Android maximum', () => check(p => { p.android.versionCode = 2100000001; }, /android\.versionCode/));
 test('rejects leading or trailing hyphens in DNS labels', () => {

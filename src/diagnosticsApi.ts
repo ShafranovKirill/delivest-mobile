@@ -22,7 +22,11 @@ export const device = NativeModules.StageDiagnostics as {
 };
 
 export class ApiError extends Error {
-  constructor(public readonly status: number) {
+  constructor(
+    public readonly status: number,
+    public readonly code?: string,
+    public readonly details?: {attempts_left?: number; retry_after?: number},
+  ) {
     super(`Сервер ответил HTTP ${status}`);
   }
 }
@@ -62,7 +66,8 @@ export function diagnosticsApi(config: DiagnosticsConfig) {
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       if (!response.ok) {
-        throw new ApiError(response.status);
+        const error = await response.json().catch(() => undefined);
+        throw new ApiError(response.status, error?.error, error?.details);
       }
       return response.status === 204 ? undefined as T : await response.json();
     } finally {
@@ -75,7 +80,7 @@ export function diagnosticsApi(config: DiagnosticsConfig) {
 
 export type Session = {access_token: string; refresh_token: string; client: {id: string}};
 type StoredSession = {refresh: string; rotation?: string; logout?: boolean; clientId: string};
-type Request = ReturnType<typeof diagnosticsApi>;
+export type ApiRequest = ReturnType<typeof diagnosticsApi>;
 
 export function diagnosticStorage(config: DiagnosticsConfig) {
   const name = `${config.apiUrl}/${config.registryAppId}`;
@@ -85,7 +90,7 @@ export function diagnosticStorage(config: DiagnosticsConfig) {
   };
 }
 
-export async function restoreSession(request: Request, storage: string) {
+export async function restoreSession(request: ApiRequest, storage: string) {
   const raw = await device.read(storage);
   if (!raw) {
     return null;

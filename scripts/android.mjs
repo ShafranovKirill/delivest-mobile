@@ -123,6 +123,7 @@ export function validateProfile(name, { projectRoot = root, env = process.env, c
   const android = object(profile.android, 'android');
   requireField(typeof android.applicationId === 'string' && /^(?:[a-z][a-z0-9_]*\.)+[a-z][a-z0-9_]*$/.test(android.applicationId), 'android.applicationId is invalid');
   requireField(profile.environment === 'test' ? android.applicationId.endsWith('.test') : !android.applicationId.endsWith('.test'), 'android.applicationId must end in .test for test and must not for production');
+  requireField(profile.environment === 'test' || profile.registryAppId, 'registryAppId is required for production');
   requireField(Number.isSafeInteger(android.versionCode) && android.versionCode > 0 && android.versionCode <= 2100000000, 'android.versionCode must be an integer from 1 to 2100000000');
   string(android.versionName, 'android.versionName');
   requireField(/^[0-9]+(?:\.[0-9]+)*(?:[-+][A-Za-z0-9.-]+)?$/.test(android.versionName), 'android.versionName is invalid');

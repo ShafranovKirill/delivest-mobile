@@ -17,6 +17,7 @@ class MainActivity : ReactActivity() {
           putString("displayName", getString(R.string.app_name))
           putString("apiUrl", BuildConfig.API_URL)
           putString("registryAppId", BuildConfig.REGISTRY_APP_ID)
+          putBoolean("diagnostics", BuildConfig.STAGE_DIAGNOSTICS)
           putInt("versionCode", BuildConfig.VERSION_CODE)
           putString("linkHost", BuildConfig.LINK_HOST)
           putString("pushProjectId", BuildConfig.PUSH_PROJECT_ID)
