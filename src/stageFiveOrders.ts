@@ -17,6 +17,7 @@ export type Order = {
   delivery_amount?: number;
   subtotal_amount?: number;
   discount_amount?: number;
+  promotions?: Array<{name: string; discount: number}>;
   cook_by?: string | null;
   promised_delivery_at?: string | null;
   estimated_ready_at?: string | null;
@@ -24,11 +25,13 @@ export type Order = {
   inserted_at?: string;
   address?: {formatted?: string | null; street?: string | null; house?: string | null} | null;
   items?: Array<{
+    product_id?: string | null;
     title: string;
     price: number;
+    base_price?: number;
     quantity: number;
     gift?: boolean;
-    modifiers?: Array<{name?: string; title?: string; quantity?: number}>;
+    modifiers?: Array<{id?: string | null; name?: string; title?: string; quantity?: number}>;
   }>;
 };
 
@@ -54,7 +57,7 @@ export async function activeOrders(api: ApiRequest): Promise<Order[]> {
 }
 
 export function orderHistory(api: ApiRequest, cursor?: string | null) {
-  return api<OrderPage>({path: '/client/orders?limit=25' + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '')});
+  return api<OrderPage>({path: '/client/orders?limit=6' + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '')});
 }
 
 export async function readOrder(api: ApiRequest, id: string) {

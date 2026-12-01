@@ -18,7 +18,9 @@ import {useFulfillment} from './useFulfillment';
 import type {MobileTarget} from './mobileLinks';
 import type {useMobilePush} from './useMobilePush';
 import {StageFiveCartPanel} from './StageFiveCartPanel';
+import {ProfileHome, ProfileLoyalty, ProfileSectionPanel, type ProfileSection} from './ProfilePanel';
 import {StageFiveOrders} from './StageFiveOrders';
+import type {Order} from './stageFiveOrders';
 import {useStageFiveCart} from './useStageFiveCart';
 import {
   adjustModifier,
@@ -93,8 +95,8 @@ function Photo({
 
 export function Storefront({config, api, owner, onLogout, bonusTargetVersion, orderTarget, storefrontTarget, promoTarget, onTargetUnavailable, push}: Props) {
   const [tab, setTab] = useState<Tab>('menu');
-  const [notificationSettings, setNotificationSettings] = useState(false);
-  const [notificationSettingsError, setNotificationSettingsError] = useState(false);
+  const [profileSection, setProfileSection] = useState<ProfileSection | null>(null);
+  const [orderSupportPhone, setOrderSupportPhone] = useState<string | null>(null);
   const appliedLink = useRef(0);
   const [orderMode, setOrderMode] = useState<OrderMode | null>(null);
   const [orderId, setOrderId] = useState<string | null>(null);
@@ -103,8 +105,9 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   const presentedReceipt = useRef<string | null>(null);
   useEffect(() => {
     if (bonusTargetVersion) {
+      setOrderId(null);
       setOrderMode(null);
-      setNotificationSettings(false);
+      setProfileSection(null);
       setTab('bonus');
     }
   }, [bonusTargetVersion]);
@@ -140,7 +143,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     setProductId(null);
     setSelectedStory(null);
     setBranchOpen(false);
-    setNotificationSettings(false);
+    setProfileSection(null);
     setReturnedOrderId(orderTarget.id);
     setOrderId(orderTarget.id);
     setOrderMode('active');
@@ -148,9 +151,24 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   }, [orderTarget]);
 
   function showOrders(mode: OrderMode) {
+    setProfileSection(null);
     setOrderId(null);
     setOrderMode(mode);
     setTab('profile');
+  }
+
+  const closeProfileSection = useCallback(() => {
+    setProfileSection(current => {
+      if (current === 'privacy' || current === 'consent' || current === 'offer' || current === 'terms') return 'documents';
+      return null;
+    });
+  }, []);
+
+  function showLoyalty() {
+    setProfileSection(null);
+    setOrderId(null);
+    setOrderMode(null);
+    setTab('bonus');
   }
 
   const refresh = useCallback(
@@ -254,6 +272,10 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
         setBranchOpen(false);
         return true;
       }
+      if (profileSection) {
+        closeProfileSection();
+        return true;
+      }
       if (orderId) {
         setOrderId(null);
         return true;
@@ -269,7 +291,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
       return false;
     });
     return () => subscription.remove();
-  }, [productId, branchOpen, tab, orderId, orderMode]);
+  }, [productId, branchOpen, tab, orderId, orderMode, profileSection, closeProfileSection]);
 
   const categories = useMemo(
     () =>
@@ -296,7 +318,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     setProductId(null);
     setSelectedStory(null);
     setBranchOpen(false);
-    setNotificationSettings(false);
+    setProfileSection(null);
     setOrderMode(null);
     setTab('basket');
   }, [promoTarget]);
@@ -328,7 +350,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     }
     setSelectedStory(null);
     setBranchOpen(false);
-    setNotificationSettings(false);
+    setProfileSection(null);
     setOrderMode(null);
     if (item) {
       setSelection(initialSelection(item));
@@ -346,7 +368,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   });
   const onOrder = useCallback((id: string, url?: string | null) => {
     presentedReceipt.current = id;
-    setNotificationSettings(false);
+    setProfileSection(null);
     setInitialPayment(url ? {id, url} : null);
     setReturnedOrderId(null);
     setOrderId(id);
@@ -354,6 +376,14 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     setTab('profile');
   }, []);
   const basket = useStageFiveCart({api, config, owner, branch, fulfillment, onOrder});
+  async function repeatOrder(order: Order) {
+    if (!branch || !await basket.repeatOrder(order)) return false;
+    setProfileSection(null);
+    setOrderMode(null);
+    setOrderId(null);
+    setTab('basket');
+    return true;
+  }
   const pendingReceipt = basket.pending?.receipt;
   useEffect(() => {
     if (pendingReceipt && !orderId && presentedReceipt.current !== pendingReceipt.id) {
@@ -458,7 +488,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Открыть профиль"
-            onPress={() => {setOrderMode(null); setTab('profile');}}
+            onPress={() => {setProfileSection(null); setOrderMode(null); setOrderId(null); setTab('profile');}}
             style={styles.profileButton}
           >
             <Image source={tabs[3].icon} style={[styles.tabIcon, {tintColor: color}]} />
@@ -592,29 +622,10 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
       ) : tab === 'basket' ? (
         <StageFiveCartPanel promoTarget={promoTarget} basket={basket} branch={branch} fulfillment={fulfillment} color={color}
           dark={theme.dark} onChooseFulfillment={() => setBranchOpen(true)} />
-      ) : tab === 'profile' && notificationSettings ? (
-        <View style={styles.orderContent}>
-          <Pressable accessibilityRole="button" onPress={() => setNotificationSettings(false)}>
-            <Text style={[styles.orderBack, {color}]}>‹ Профиль</Text>
-          </Pressable>
-          <Text accessibilityRole="header" style={styles.emptyTitle}>Уведомления</Text>
-          <View style={styles.profileAction}>
-            <Text style={styles.emptyTitle}>Push на этом устройстве</Text>
-            <Text accessibilityLiveRegion="polite" style={styles.muted}>
-              {push.allowed === null ? 'Проверяем разрешение…' : push.allowed ? 'Разрешены в Android' : 'Выключены в Android'}
-            </Text>
-            {push.allowed && push.registered === false && (
-              <Text style={styles.muted}>Доставка временно недоступна. Статус заказа доступен в профиле.</Text>
-            )}
-            <Pressable accessibilityRole="button" onPress={() => {
-              setNotificationSettingsError(false);
-              void push.openSettings().catch(() => setNotificationSettingsError(true));
-            }}>
-              <Text style={[styles.profileActionText, {color, marginTop: 12}]}>Настройки Android</Text>
-            </Pressable>
-            {notificationSettingsError && <Text style={styles.muted}>Не удалось открыть настройки Android.</Text>}
-          </View>
-        </View>
+      ) : tab === 'profile' && profileSection ? (
+        <ProfileSectionPanel api={api} theme={theme} section={profileSection} push={push}
+          onNavigate={setProfileSection} onBack={closeProfileSection} onOrders={() => showOrders('history')}
+          onLoyalty={showLoyalty} supportPhone={orderMode ? orderSupportPhone : branch?.branch_info?.phone_number} />
       ) : tab === 'profile' && orderMode ? (
         <View style={styles.orderContent}>
           <Pressable accessibilityRole="button" onPress={() => {setOrderMode(null); setOrderId(null);}}>
@@ -624,36 +635,21 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
             visible mode={orderMode} onOpenOrder={setOrderId} onCloseOrder={() => setOrderId(null)}
             returnedOrderId={returnedOrderId} initialPaymentUrl={initialPayment?.id === orderId ? initialPayment.url : null}
             onOrderRead={(id) => void basket.acknowledgeReceipt(id)}
-            onShowHistory={() => showOrders('history')} color={color} dark={theme.dark} />
+            onShowHistory={() => showOrders('history')} onRepeat={repeatOrder}
+            onSupport={order => {
+              const orderBranch = order ? knownBranches.find(item => item.id === order.branch_id) : branch;
+              setOrderSupportPhone(orderBranch?.branch_info?.phone_number ?? null);
+              setProfileSection('support');
+            }} color={color} dark={theme.dark} />
         </View>
+      ) : tab === 'profile' ? (
+        <ProfileHome api={api} theme={theme} branchId={branchId} onNavigate={setProfileSection}
+          onOrders={showOrders} onLoyalty={showLoyalty} onLogout={onLogout} />
+      ) : branchId ? (
+        <ProfileLoyalty key={branchId} api={api} theme={theme} branchId={branchId} />
       ) : (
         <View style={styles.center}>
-          <Text accessibilityRole="header" style={styles.emptyTitle}>
-            {tabs.find((item) => item.id === tab)?.label}
-          </Text>
-          {tab === 'profile' ? (
-            <>
-              <Pressable accessibilityRole="button" onPress={() => showOrders('active')} style={styles.profileAction}>
-                <Text style={[styles.profileActionText, {color}]}>Активные заказы</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => showOrders('history')} style={styles.profileAction}>
-                <Text style={[styles.profileActionText, {color}]}>История заказов</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => showOrders('methods')} style={styles.profileAction}>
-                <Text style={[styles.profileActionText, {color}]}>Способы оплаты</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => setNotificationSettings(true)} style={styles.profileAction}>
-                <Text style={[styles.profileActionText, {color}]}>Уведомления</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={onLogout} style={styles.profileAction}>
-                <Text style={[styles.profileActionText, {color}]}>Выйти на этом устройстве</Text>
-              </Pressable>
-            </>
-          ) : (
-            <Text style={styles.muted}>
-              Бонусы пока недоступны
-            </Text>
-          )}
+          <Text style={styles.muted}>Выберите филиал, чтобы посмотреть бонусы.</Text>
         </View>
       )}
       <View accessibilityRole="tablist" style={styles.navigation}>
@@ -662,7 +658,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
             key={item.id}
             accessibilityRole="tab"
             accessibilityState={{selected: tab === item.id}}
-            onPress={() => {setOrderMode(null); setOrderId(null); setNotificationSettings(false); setTab(item.id);}}
+            onPress={() => {setOrderMode(null); setOrderId(null); setProfileSection(null); setTab(item.id);}}
             style={styles.tab}
           >
             <Image
@@ -956,8 +952,6 @@ function createStyles(dark: boolean) {
     center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14},
     orderContent: {flex: 1},
     orderBack: {paddingHorizontal: 20, paddingVertical: 12, fontWeight: '700'},
-    profileAction: {width: '100%', padding: 14, borderRadius: 14, backgroundColor: raised},
-    profileActionText: {fontWeight: '700', textAlign: 'center'},
     muted: {color: muted, fontSize: 14, lineHeight: 21},
     empty: {padding: 25, alignItems: 'center', gap: 9},
     emptyTitle: {fontSize: 19, fontWeight: '700', color: text, textAlign: 'center'},

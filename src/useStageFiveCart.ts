@@ -10,8 +10,9 @@ import type {useFulfillment} from './useFulfillment';
 import {
   cartStorageKey, cartStorageScope, changeDraft, changesToCart, checkoutAddress, checkoutStorageKey,
   draftIdentity, emptyDraft, fetchCart, maxSpend, postCheckout, reconcileLine, recoverCheckout, resolveCartAddition, serverLine,
-  setCartContext, validPending,
+  repeatOrderNotices, setCartContext, validPending,
 } from './stageFiveCart';
+import type {Order} from './stageFiveOrders';
 import type {
   Cart, CartBranchInfo, CartDraft, CheckoutBody, CheckoutPending, DraftLine, Payment, SavedMethod,
 } from './stageFiveCart';
@@ -158,7 +159,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
       if (intent.pendingAdd != null) {
         remaining = remaining.map(line => line.id === target.id ? target : line);
         const beforeRequest = remaining.reduce(changeDraft, {
-          cart: current, lines: current.items.filter(item => !item.gift).map(serverLine), targets: [],
+          cart: current, lines: current.items.filter(item => !item.gift).map(serverLine), targets: [], repeatNotices: initial.repeatNotices,
         });
         // Convert relative adds to an absolute quantity durably before any non-idempotent POST.
         await persist(scopedBranch, beforeRequest);
@@ -172,11 +173,11 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
       remaining = remaining.filter((line) => line.id !== target.id);
       // Persist after each completed intent. A retry reconciles any remaining quantity against GET.
       const serverLines = current.items.filter(item => !item.gift).map(serverLine);
-      const interim = remaining.reduce(changeDraft, {cart: current, lines: serverLines, targets: [], notices: rejected});
+      const interim = remaining.reduce(changeDraft, {cart: current, lines: serverLines, targets: [], notices: rejected, repeatNotices: initial.repeatNotices});
       await persist(scopedBranch, interim);
     }
     const changes = [...(notices ? changesToCart(initial.cart, current) : []), ...rejected];
-    const value = {cart: current, lines: current.items.filter(item => !item.gift).map(serverLine), targets: [], notices: changes};
+    const value = {cart: current, lines: current.items.filter(item => !item.gift).map(serverLine), targets: [], notices: changes, repeatNotices: initial.repeatNotices};
     await persist(scopedBranch, value);
     return value;
   }, [api, branchId, fulfillment.confirmed?.mode, persist, scopedBranch]);
@@ -257,6 +258,38 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     mutateLine(() => ({...line, pendingAdd: undefined, quantity: Math.min(99, Math.max(0, Math.floor(quantity)))}))
   ), [mutateLine]);
 
+  const repeatOrder = useCallback(async (order: Order) => {
+    if (!scopedBranch || pending || !checkoutReady) return false;
+    return (await run(async () => {
+      const synced = await sync(await loadDraft(), true);
+      const before = synced.cart;
+      if (!before || !state.current.mounted || state.current.scopedBranch !== scopedBranch) return false;
+      let after: Cart;
+      try {
+        const response = await api<{data: Cart}>({
+          path: `/client/cart/${encodeURIComponent(before.id)}/repeat/${encodeURIComponent(order.id)}`,
+          method: 'POST',
+        });
+        after = response.data;
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.status >= 400 && reason.status < 500) throw reason;
+        // The server may have applied the repeat before the connection failed.
+        // Show the cart for verification instead of replaying the POST.
+        await persist(scopedBranch, {
+          ...synced, repeatNotices: ['Не удалось подтвердить повтор заказа. Обновите корзину и проверьте позиции.'],
+        });
+        setPreview(null);
+        return state.current.mounted && state.current.scopedBranch === scopedBranch;
+      }
+      await persist(scopedBranch, {
+        cart: after, lines: after.items.filter(item => !item.gift).map(serverLine), targets: [],
+        notices: synced.notices, repeatNotices: repeatOrderNotices(order, before, after),
+      });
+      setPreview(null);
+      return state.current.mounted && state.current.scopedBranch === scopedBranch;
+    }, 'Не удалось повторить заказ.')) === true;
+  }, [api, checkoutReady, loadDraft, pending, persist, run, scopedBranch, sync]);
+
   const updateCart = useCallback(async (suffix: string, method: 'PUT' | 'POST' | 'DELETE', body?: unknown) => {
     if (!scopedBranch || pending || !checkoutReady) return false;
     return (await run(async () => {
@@ -265,7 +298,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
       const response = await api<{data: Cart}>({path: `/client/cart/${synced.cart.id}${suffix}`, method, body});
       await persist(scopedBranch, {
         cart: response.data, lines: response.data.items.filter(item => !item.gift).map(serverLine),
-        targets: [], notices: changesToCart(synced.cart, response.data),
+        targets: [], notices: changesToCart(synced.cart, response.data), repeatNotices: synced.repeatNotices,
       });
       setPreview(null);
       return true;
@@ -277,12 +310,13 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     const response = await api<StorefrontSnapshot>({path: `/client/storefront/v1/bootstrap?branch_id=${encodeURIComponent(branchId)}`});
     return paymentFor(response.selected_branch ?? null);
     async function paymentFor(selected: Branch | null) {
-      if (selected?.id !== branchId) throw new Error('Филиал недоступен.');
+      if (!selected || selected.id !== branchId) throw new Error('Филиал недоступен.');
       const info = atBranch(selected);
       const methods = paymentNames.filter(method => info.payment_methods.includes(method));
       const [capabilities, loyalty] = await Promise.all([
         methods.includes('online') ? api<{saved_payment_methods_enabled?: boolean}>({path: '/client/capabilities'}) : Promise.resolve({saved_payment_methods_enabled: false}),
-        api<{data: PaymentConfig['loyalty']}>({path: '/client/loyalty'}).then(response => response.data).catch(() => defaults.loyalty),
+        api<{data: PaymentConfig['loyalty']}>({path: `/client/loyalty?branch_id=${encodeURIComponent(selected.id)}`})
+          .then(response => response.data).catch(() => defaults.loyalty),
       ]);
       const allowSaved = capabilities.saved_payment_methods_enabled === true;
       const saved = allowSaved ? (await api<{data: SavedMethod[]}>({path: '/client/payment-methods'})).data : [];
@@ -318,7 +352,9 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     if (chosen.mode === 'delivery' && quote?.status !== 'ok') throw new Error('Доставка недоступна для выбранного адреса или суммы.');
     const availability = orderTimes(selected.branch_info, chosen.mode, quote?.minutes ?? null, new Date(), cart.prep_minutes);
     if (!availability.isAvailable(chosen.time)) throw new Error('Выбранное время больше недоступно. Укажите другое в настройках получения.');
-    const loyalty = options.spendStars ? (await api<{data: PaymentConfig['loyalty']}>({path: '/client/loyalty'})).data : defaults.loyalty;
+    const loyalty = options.spendStars
+      ? (await api<{data: PaymentConfig['loyalty']}>({path: `/client/loyalty?branch_id=${encodeURIComponent(branchId)}`})).data
+      : defaults.loyalty;
     const stars = maxSpend(cart, atBranch(selected), loyalty);
     const delivery = quote?.price ?? 0;
     const total = cart.total_amount - stars * 100 + delivery;
@@ -454,7 +490,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
   }, [owner, pendingKey]);
 
   return {
-    addProduct, setQuantity, refresh, draft, pending, preview, busy, error, paymentConfig,
+    addProduct, setQuantity, repeatOrder, refresh, draft, pending, preview, busy, error, paymentConfig,
     quantity: draft.lines.reduce((sum, line) => sum + line.quantity, 0),
     maxStars: draft.cart ? maxSpend(draft.cart, atBranch(branch), paymentConfig.loyalty) : 0,
     ready: checkoutReady && (!scopedBranch || stored?.key === scopedBranch),

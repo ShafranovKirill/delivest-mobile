@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   changeDraft, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, reconcileLine,
-  recoverCheckout, resolveCartAddition, serverLine, validPending,
+  recoverCheckout, repeatOrderNotices, resolveCartAddition, serverLine, validPending,
 } from '../src/stageFiveCart.ts';
 
 const modifiers = [{id: 'size', quantity: 1}, {id: 'cheese', quantity: 2}];
@@ -21,6 +21,26 @@ test('restored draft differentiates modifiers, sizes and loyalty goods', () => {
   assert.equal(draft.lines.length, 3);
   assert.equal(draft.targets.length, 3);
   assert.equal(draftIdentity('pizza', modifiers), draftIdentity('pizza', modifiers.toReversed()));
+});
+
+test('repeat reports the missing size and repriced addition without treating gifts as goods', () => {
+  const small = [{id: 'small', name: 'Маленькая', quantity: 1}];
+  const large = [{id: 'large', name: 'Большая', quantity: 1}];
+  const largeInCart = {...item, key: 'large-pizza', quantity: 1, modifiers: large};
+  const before = {...cart, items: [item, largeInCart]};
+  const after = {...cart, items: [
+    item, largeInCart,
+    {...item, key: 'small-pizza', quantity: 1, price: 52000, modifiers: small},
+    {...item, key: 'new-gift', name: 'Новый подарок', gift: true, quantity: 1},
+  ]};
+  const order = {items: [
+    {product_id: 'pizza', title: 'Пицца', price: 43000, base_price: 49000, quantity: 1, modifiers: small},
+    {product_id: 'pizza', title: 'Пицца', price: 60000, quantity: 1, modifiers: large},
+    {product_id: 'old-gift', title: 'Старый подарок', price: 0, quantity: 1, gift: true},
+  ]};
+  assert.deepEqual(repeatOrderNotices(order, before, after), [
+    'Пицца · Маленькая · изменилась цена', 'Пицца · Большая · пропущено: 1', 'Новый подарок · добавлен подарок',
+  ]);
 });
 
 test('a durable relative add is resolved against current server quantity once and tolerates a lost mutation reply', async () => {

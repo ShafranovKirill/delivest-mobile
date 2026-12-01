@@ -7,6 +7,7 @@ export type Branch = {
   is_active?: boolean;
   branch_info?: BranchSchedule & {
     address?: string | null;
+    phone_number?: string | null;
     city?: string | null;
     latitude?: number | null;
     longitude?: number | null;

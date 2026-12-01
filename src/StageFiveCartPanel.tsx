@@ -4,7 +4,7 @@ import type {Branch} from './storefront';
 import {money} from './storefront';
 import type {useFulfillment} from './useFulfillment';
 import type {useStageFiveCart} from './useStageFiveCart';
-import type {Payment} from './stageFiveCart';
+import type {Cart, Payment} from './stageFiveCart';
 
 type Props = {
   basket: ReturnType<typeof useStageFiveCart>;
@@ -40,6 +40,7 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
   const [saveMethod, setSaveMethod] = useState(false);
   const [gifts, setGifts] = useState<Record<string, string[]>>({});
   const {draft, pending, preview, busy, error, paymentConfig} = basket;
+  const notices = [...new Set([...(draft.repeatNotices ?? []), ...(preview?.changes ?? draft.notices ?? [])])];
   const theme = dark
     ? {text: '#FAF6F5', muted: '#C6B9B8', surface: '#292224', border: '#6A585B'}
     : {text: '#262022', muted: '#6D6061', surface: '#FBF5F5', border: '#DED0D1'};
@@ -92,6 +93,11 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
     );
   }
 
+  function promotionLabel(promotion: NonNullable<Cart['promotions']>[number]) {
+    const name = promotion.name ?? promotion.title ?? 'Акция';
+    return promotion.discount && promotion.discount > 0 ? `${name} · −${money(promotion.discount)}` : name;
+  }
+
   return (
     <ScrollView keyboardShouldPersistTaps="handled" style={styles.screen} contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={[styles.title, {color: theme.text}]}>Корзина</Text>
@@ -110,10 +116,13 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
             {selected ? receiving[selected.mode] : ''}{selected?.address ? ' · ' + selected.address.label : ''}
             {selected?.time ? ' · ' + selected.time.slice(11, 16) : ' · Как можно скорее'}
           </Text>
-          {(preview.changes.length ? preview.changes : draft.notices ?? []).map((notice, index) => (
+          {notices.map((notice, index) => (
             <Text key={index} style={{color: theme.text}}>{notice}</Text>
           ))}
-          {totalLine('Товары', money(preview.cart.total_amount))}
+          {preview.cart.promotions?.map(promotion => (
+            <Text key={promotion.promotion_id} style={{color: theme.text}}>{promotionLabel(promotion)}</Text>
+          ))}
+          {totalLine('Товары со скидками', money(preview.cart.total_amount))}
           {selected?.mode === 'delivery' ? totalLine('Доставка', money(preview.delivery)) : null}
           {preview.stars > 0 ? totalLine('Списание бонусов', '−' + money(preview.stars * 100)) : null}
           {totalLine('К оплате', money(preview.total), true)}
@@ -148,10 +157,10 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
               <Text style={{color: theme.muted}}>0 ₽</Text>
             </View>
           ))}
-          {draft.notices?.length ? (
+          {notices.length ? (
             <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
               <Text style={[styles.heading, {color: theme.text}]}>Изменения в корзине</Text>
-              {draft.notices.map((notice, index) => <Text key={index} style={{color: theme.text}}>{notice}</Text>)}
+              {notices.map((notice, index) => <Text key={index} style={{color: theme.text}}>{notice}</Text>)}
             </View>
           ) : null}
           {button('Обновить корзину', () => void basket.refresh(), {disabled: busy || !basket.ready})}
@@ -176,7 +185,7 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
                   const selection = gifts[promotion.promotion_id] ?? choice?.selected ?? [];
                   return (
                     <View key={promotion.promotion_id} style={styles.stack}>
-                      <Text style={{color: theme.text}}>{promotion.name ?? promotion.title}</Text>
+                      <Text style={{color: theme.text}}>{promotionLabel(promotion)}</Text>
                       {choice?.available && choice.required > 0 ? (
                         <>
                           <Text style={{color: theme.muted}}>Выберите подарки · {selection.length} из {choice.required}</Text>

@@ -48,6 +48,8 @@ export type StageFiveOrdersProps = {
   onCloseOrder: () => void;
   onShowHistory?: () => void;
   onOrderRead?: (id: string) => void;
+  onRepeat?: (order: Order) => Promise<boolean>;
+  onSupport?: (order: Order | null) => void;
   color?: string;
   dark?: boolean;
 };
@@ -62,7 +64,7 @@ function Control({label, onPress, color, disabled}: {label: string; onPress: () 
 
 export function StageFiveOrders({
   api, config, branches, orderId, returnedOrderId, initialPaymentUrl, visible, mode,
-  onOpenOrder, onCloseOrder, onShowHistory, onOrderRead, color = config.primary, dark = false,
+  onOpenOrder, onCloseOrder, onShowHistory, onOrderRead, onRepeat, onSupport, color = config.primary, dark = false,
 }: StageFiveOrdersProps) {
   const [active, setActive] = useState<Order[]>([]);
   const [history, setHistory] = useState<Order[]>([]);
@@ -72,6 +74,7 @@ export function StageFiveOrders({
   const [unavailable, setUnavailable] = useState(false);
   const [liveError, setLiveError] = useState('');
   const [pageError, setPageError] = useState('');
+  const [failedCursor, setFailedCursor] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [liveLoading, setLiveLoading] = useState(true);
   const [pageLoading, setPageLoading] = useState(false);
@@ -80,6 +83,7 @@ export function StageFiveOrders({
   const [cancelSuppressed, setCancelSuppressed] = useState<Set<string>>(new Set());
   const liveGeneration = useRef(0);
   const pageGeneration = useRef(0);
+  const pageReading = useRef<number | null>(null);
   const reading = useRef<number | null>(null);
   const action = useRef(false);
   const previousId = useRef(orderId);
@@ -118,7 +122,9 @@ export function StageFiveOrders({
   }, [api, orderId]);
 
   const refreshPage = useCallback(async (cursor?: string | null) => {
+    if (pageReading.current !== null) return;
     const stamp = ++pageGeneration.current;
+    pageReading.current = stamp;
     setPageLoading(true);
     setPageError('');
     try {
@@ -135,9 +141,13 @@ export function StageFiveOrders({
         }
       }
     } catch {
-      if (stamp === pageGeneration.current) setPageError(mode === 'methods'
-        ? 'Не удалось загрузить способы оплаты' : 'Не удалось загрузить заказы');
+      if (stamp === pageGeneration.current) {
+        setFailedCursor(cursor ?? null);
+        setPageError(mode === 'methods' ? 'Не удалось загрузить способы оплаты'
+          : cursor ? 'Не удалось загрузить следующую страницу' : 'Не удалось загрузить заказы');
+      }
     } finally {
+      if (pageReading.current === stamp) pageReading.current = null;
       if (stamp === pageGeneration.current) setPageLoading(false);
     }
   }, [api, mode]);
@@ -204,7 +214,10 @@ export function StageFiveOrders({
   useEffect(() => {
     if (!visible || (mode !== 'history' && mode !== 'methods') || orderId) return;
     void refreshPage();
-    return () => { pageGeneration.current += 1; };
+    return () => {
+      pageGeneration.current += 1;
+      pageReading.current = null;
+    };
   }, [mode, orderId, refreshPage, visible]);
 
   useEffect(() => { setActionError(''); }, [mode, orderId, visible]);
@@ -288,6 +301,21 @@ export function StageFiveOrders({
     }
   }
 
+  async function repeat(order: Order) {
+    if (!onRepeat || action.current) return;
+    action.current = true;
+    setActionBusy(true);
+    setActionError('');
+    try {
+      if (!await onRepeat(order)) throw new Error('Cart repeat failed');
+    } catch {
+      if (previousId.current === order.id) setActionError('Не удалось повторить заказ. Проверьте текущий филиал и корзину.');
+    } finally {
+      action.current = false;
+      setActionBusy(false);
+    }
+  }
+
   function confirmRemoval(method: SavedMethod) {
     Alert.alert('Удалить способ оплаты?', method.title, [
       {text: 'Оставить', style: 'cancel'},
@@ -352,11 +380,19 @@ export function StageFiveOrders({
                 </View>
               ))}
               {order.discount_amount ? <Text style={subtle}>Скидка {money(order.discount_amount)}</Text> : null}
+              {order.promotions?.map((promo, index) => (
+                <Text key={index} style={subtle}>{promo.name}{promo.discount > 0 ? ` · −${money(promo.discount)}` : ''}</Text>
+              ))}
               {order.delivery_amount ? <Text style={subtle}>Доставка {money(order.delivery_amount)}</Text> : null}
               <Text style={title}>Итого {money(order.total_amount)}</Text>
             </View>
+            {onRepeat && order.items?.some(item => !item.gift) ? (
+              <Control label="Повторить заказ" color={color} disabled={actionBusy}
+                onPress={() => void repeat(order)} />
+            ) : null}
           </>
         ) : null}
+        {onSupport ? <Control label="Связаться с поддержкой" color={color} onPress={() => onSupport(order)} /> : null}
         {actionError ? <Text style={subtle} accessibilityLiveRegion="polite">{actionError}</Text> : null}
         {liveError ? (
           <View><Text style={subtle}>{liveError}</Text>
@@ -406,9 +442,10 @@ export function StageFiveOrders({
         </Pressable>
       ))}
       {error ? <View><Text style={subtle}>{error}</Text>
-        <Control label="Повторить" color={color} onPress={() => isHistory ? void refreshPage() : void refreshLive(true)} />
+        <Control label="Повторить" color={color} disabled={loading}
+          onPress={() => isHistory ? void refreshPage(failedCursor) : void refreshLive(true)} />
       </View> : null}
-      {isHistory && nextCursor ? <Control label="Показать ещё" color={color} disabled={loading}
+      {isHistory && nextCursor && !pageError ? <Control label="Показать ещё" color={color} disabled={loading}
         onPress={() => void refreshPage(nextCursor)} /> : null}
       {!isHistory && onShowHistory ? <Control label="История заказов" color={color} onPress={onShowHistory} /> : null}
     </ScrollView>

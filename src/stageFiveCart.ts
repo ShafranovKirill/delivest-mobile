@@ -1,5 +1,6 @@
 import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
 import type {Address, Mode} from './fulfillment';
+import type {Order} from './stageFiveOrders';
 
 export type Payment = 'cash' | 'card_offline' | 'online';
 export type SavedMethod = {id: string; title: string; last4?: string | null};
@@ -34,6 +35,7 @@ export type Cart = {
     promotion_id: string;
     name?: string;
     title?: string;
+    discount?: number;
     gift_choice?: {required: number; available: boolean; selected: string[]; options: {product_id: string; name: string}[]} | null;
   }[];
   hints?: {reason?: string; message?: string}[];
@@ -49,7 +51,7 @@ export type DraftLine = {
   modifierNames: string[];
   pendingAdd?: number;
 };
-export type CartDraft = {cart: Cart | null; lines: DraftLine[]; targets: DraftLine[]; notices?: string[]};
+export type CartDraft = {cart: Cart | null; lines: DraftLine[]; targets: DraftLine[]; notices?: string[]; repeatNotices?: string[]};
 export type CheckoutBody = {
   branch_id: string;
   cart_id: string;
@@ -98,6 +100,44 @@ export function serverLine(item: CartItem): DraftLine {
     name: item.name, price: item.price, quantity: item.quantity, stars: item.stars,
     modifiers, modifierNames: (item.modifiers ?? []).flatMap(({name}) => name ? [name] : []),
   };
+}
+
+export function repeatOrderNotices(order: Order, before: Cart, after: Cart): string[] {
+  const added = new Map<string, number>();
+  const current = new Map<string, CartItem>();
+  for (const item of before.items.filter(item => !item.gift && !item.stars)) {
+    const {id} = serverLine(item);
+    added.set(id, (added.get(id) ?? 0) - item.quantity);
+  }
+  for (const item of after.items.filter(item => !item.gift && !item.stars && !item.unavailable && !item.stopped)) {
+    const {id} = serverLine(item);
+    added.set(id, (added.get(id) ?? 0) + item.quantity);
+    current.set(id, item);
+  }
+
+  const notices: string[] = [];
+  for (const item of order.items ?? []) {
+    if (item.gift) continue;
+    const modifiers = (item.modifiers ?? []).flatMap(({id, quantity}) => id ? [{id, quantity: quantity ?? 1}] : []);
+    const id = item.product_id ? draftIdentity(item.product_id, modifiers) : null;
+    const delta = id ? Math.min(item.quantity, Math.max(0, added.get(id) ?? 0)) : 0;
+    const details = (item.modifiers ?? []).flatMap(({name, title, quantity}) => {
+      const label = name ?? title;
+      return label ? [quantity && quantity > 1 ? `${label} × ${quantity}` : label] : [];
+    });
+    const label = [item.title, ...details].join(' · ');
+    if (id) added.set(id, (added.get(id) ?? 0) - delta);
+    if (delta < item.quantity) notices.push(`${label} · пропущено: ${item.quantity - delta}`);
+    const price = id ? current.get(id)?.price : undefined;
+    if (delta > 0 && price !== undefined && price !== (item.base_price ?? item.price)) {
+      notices.push(`${label} · изменилась цена`);
+    }
+  }
+  const giftsBefore = new Map(before.items.filter(item => item.gift).map(item => [item.key, item.quantity]));
+  for (const gift of after.items.filter(item => item.gift)) {
+    if (gift.quantity > (giftsBefore.get(gift.key) ?? 0)) notices.push(`${gift.name} · добавлен подарок`);
+  }
+  return [...new Set(notices)];
 }
 
 export function changeDraft(draft: CartDraft, target: DraftLine): CartDraft {
