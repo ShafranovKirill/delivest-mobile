@@ -1,0 +1,205 @@
+import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
+import type {Address, Mode} from './fulfillment';
+
+export type Payment = 'cash' | 'card_offline' | 'online';
+export type SavedMethod = {id: string; title: string; last4?: string | null};
+export type ModifierChoice = {id: string; quantity: number};
+export type CartModifier = {id?: string | null; name?: string; quantity: number};
+export type CartItem = {
+  key: string;
+  product_id: string;
+  name: string;
+  quantity: number;
+  price: number;
+  total_price: number;
+  stars?: boolean;
+  stars_price?: number | null;
+  gift?: boolean;
+  stopped?: boolean;
+  unavailable?: boolean;
+  modifiers?: CartModifier[];
+};
+export type Cart = {
+  id: string;
+  revision: string;
+  branch_id: string;
+  fulfillment_type?: Mode | null;
+  items: CartItem[];
+  total_amount: number;
+  subtotal_amount: number;
+  discount_amount: number;
+  prep_minutes?: number | null;
+  promo_code?: {code: string; status: string} | null;
+  promotions?: {
+    promotion_id: string;
+    name?: string;
+    title?: string;
+    gift_choice?: {required: number; available: boolean; selected: string[]; options: {product_id: string; name: string}[]} | null;
+  }[];
+  hints?: {reason?: string; message?: string}[];
+};
+export type DraftLine = {
+  id: string;
+  productId: string;
+  name: string;
+  price: number;
+  quantity: number;
+  stars?: boolean;
+  modifiers: ModifierChoice[];
+  modifierNames: string[];
+  pendingAdd?: number;
+};
+export type CartDraft = {cart: Cart | null; lines: DraftLine[]; targets: DraftLine[]; notices?: string[]};
+export type CheckoutBody = {
+  branch_id: string;
+  cart_id: string;
+  cart_revision: string;
+  expected_total: number;
+  confirmed_payment_total?: number;
+  fulfillment_type: Mode;
+  cook_by: string | null;
+  payment_method: Payment;
+  address: Record<string, unknown> | null;
+  cash_given: number | null;
+  spend_points: number | null;
+  save_payment_method?: boolean;
+  saved_payment_method_id?: string;
+};
+export type CheckoutPending = {owner: string; key: string; branch: string; body: CheckoutBody; receipt?: {id: string; url: string | null}};
+export type CartBranchInfo = {
+  payment_methods?: Payment[] | null;
+  loyalty?: {spend_enabled?: boolean; max_percent?: number | null} | null;
+};
+type Envelope<T> = {data: T};
+
+export const emptyDraft = (): CartDraft => ({cart: null, lines: [], targets: []});
+
+export function cartStorageScope(config: DiagnosticsConfig, owner: string) {
+  return `${config.apiUrl}/${config.registryAppId}/${owner}`;
+}
+
+export function checkoutStorageKey(config: DiagnosticsConfig, owner: string) {
+  return cartStorageScope(config, owner) + '/checkout-stage-five';
+}
+
+export function cartStorageKey(config: DiagnosticsConfig, owner: string, branchId: string) {
+  return cartStorageScope(config, owner) + '/cart-stage-five/' + branchId;
+}
+
+export function draftIdentity(productId: string, modifiers: ModifierChoice[], stars = false) {
+  const choices = modifiers.map(({id, quantity}) => `${id}:${quantity}`).sort().join(',');
+  return `${productId}|${stars ? 'stars' : 'regular'}|${choices}`;
+}
+
+export function serverLine(item: CartItem): DraftLine {
+  const modifiers = (item.modifiers ?? []).flatMap(({id, quantity}) => id ? [{id, quantity}] : []);
+  return {
+    id: draftIdentity(item.product_id, modifiers, item.stars), productId: item.product_id,
+    name: item.name, price: item.price, quantity: item.quantity, stars: item.stars,
+    modifiers, modifierNames: (item.modifiers ?? []).flatMap(({name}) => name ? [name] : []),
+  };
+}
+
+export function changeDraft(draft: CartDraft, target: DraftLine): CartDraft {
+  const remaining = draft.lines.filter((line) => line.id !== target.id);
+  const index = draft.lines.findIndex((line) => line.id === target.id);
+  const lines = [...remaining];
+  if (target.quantity > 0) lines.splice(index < 0 ? lines.length : index, 0, target);
+  return {...draft, lines, targets: [...draft.targets.filter((line) => line.id !== target.id), target]};
+}
+
+export function resolveCartAddition(cart: Cart, draftLine: DraftLine): DraftLine {
+  if (draftLine.pendingAdd == null) return draftLine;
+  const {pendingAdd, ...line} = draftLine;
+  const quantity = cart.items.find(item => !item.gift && serverLine(item).id === line.id)?.quantity ?? 0;
+  return {...line, quantity: Math.min(99, quantity + pendingAdd)};
+}
+
+export async function fetchCart(api: ApiRequest, branchId: string) {
+  return (await api<Envelope<Cart>>({
+    path: `/client/cart?branch_id=${encodeURIComponent(branchId)}&force=true`,
+  })).data;
+}
+
+export async function setCartContext(api: ApiRequest, cart: Cart, mode: Mode) {
+  if (cart.fulfillment_type === mode) return cart;
+  return (await api<Envelope<Cart>>({path: `/client/cart/${cart.id}/context`, method: 'PUT',
+    body: {fulfillment_type: mode}})).data;
+}
+
+export async function reconcileLine(api: ApiRequest, cart: Cart, target: DraftLine, accept: (cart: Cart) => void = () => {}) {
+  const itemPath = (product: string) => `/client/cart/${cart.id}/items/${encodeURIComponent(product)}`;
+  const pick = (items: CartItem[]) => items.find((item) => !item.gift && serverLine(item).id === target.id);
+  let current = pick(cart.items);
+  const quantity = current?.quantity ?? 0;
+  if (quantity < target.quantity) {
+    const next = (await api<Envelope<Cart>>({path: itemPath(target.productId), method: 'POST',
+      body: {quantity: target.quantity - quantity, modifiers: target.modifiers, ...(target.stars ? {stars: true} : {})}})).data;
+    accept(next);
+    return next;
+  }
+  while (current && current.quantity > target.quantity) {
+    const all = target.quantity === 0;
+    const next = (await api<Envelope<Cart>>({
+      path: itemPath(current.key) + (all ? '?all=true' : ''), method: 'DELETE',
+    })).data;
+    const nextCurrent = pick(next.items);
+    if (nextCurrent && nextCurrent.quantity >= current.quantity) throw new Error('Сервер не изменил количество товара');
+    cart = next;
+    current = nextCurrent;
+    accept(cart);
+  }
+  return cart;
+}
+
+export function changesToCart(previous: Cart | null, current: Cart): string[] {
+  if (!previous || previous.id !== current.id) return [];
+  const left = new Map(previous.items.map((item) => [item.key, item]));
+  const right = new Map(current.items.map((item) => [item.key, item]));
+  const changes: string[] = [];
+  for (const [key, a] of left) {
+    const b = right.get(key);
+    if (!b) changes.push(`${a.name} · убрано`);
+    else if (!a.stopped && !a.unavailable && (b.stopped || b.unavailable)) changes.push(`${a.name} · стало недоступно`);
+    else if (a.quantity !== b.quantity || a.total_price !== b.total_price) changes.push(`${a.name} · изменилось количество или цена`);
+  }
+  for (const [key, item] of right) if (!left.has(key)) {
+    changes.push(`${item.name} · ${item.gift ? 'добавлен подарок' : 'добавлено'}`);
+  }
+  if (previous.total_amount !== current.total_amount) changes.push('Изменилась сумма корзины');
+  return changes;
+}
+
+export function maxSpend(cart: Cart, branchInfo: CartBranchInfo | undefined, loyalty: {enabled: boolean; balance: number}) {
+  const rule = branchInfo?.loyalty;
+  if (!loyalty.enabled || !rule?.spend_enabled || !rule.max_percent) return 0;
+  const rewards = cart.items.reduce((sum, item) => sum + (item.stars_price ?? 0) * item.quantity, 0);
+  return Math.max(0, Math.min(Math.floor(cart.total_amount * rule.max_percent / 10000), loyalty.balance - rewards));
+}
+
+export function checkoutAddress(address: Address | null) {
+  if (!address) return null;
+  const {id: _id, label: _label, ...fields} = address;
+  return fields;
+}
+
+export function validPending(value: CheckoutPending, owner: string) {
+  return value.owner === owner && value.branch === value.body.branch_id && !!value.key &&
+    !!value.body.cart_revision && !!value.body.cart_id;
+}
+
+export async function postCheckout(api: ApiRequest, pending: CheckoutPending) {
+  const response = await api<{data: {id: string; confirmation_url?: string | null; payment?: {confirmation_url?: string | null} | null}; confirmation_url?: string | null}>({
+    path: '/client/orders', method: 'POST', body: pending.body, key: pending.key,
+  });
+  if (!response.data?.id) throw new Error('В ответе сервера отсутствует номер заказа.');
+  return {id: response.data.id, url: response.data.payment?.confirmation_url ?? response.confirmation_url ?? response.data.confirmation_url ?? null};
+}
+
+export async function recoverCheckout(api: ApiRequest, pending: CheckoutPending) {
+  const response = await api<Envelope<{id: string}>>({
+    path: `/client/orders/recovery?branch_id=${encodeURIComponent(pending.branch)}`,
+    key: pending.key,
+  });
+  return response.data?.id ? {id: response.data.id, url: null} : null;
+}

@@ -24,6 +24,7 @@ import {
 import {Brand, formatPhone, PrimaryButton, styles} from './loginUi';
 import {mobileSession, writeChallenge, type Challenge, type Confirmation} from './mobileSession';
 import {Storefront} from './Storefront';
+import {clearStageFiveDrafts} from './useStageFiveCart';
 
 type Target = NonNullable<ReturnType<typeof targetFromLink>>;
 type Destination = {title: string; details?: string};
@@ -64,6 +65,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   const [code, setCode] = useState('');
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
+  const [orderTarget, setOrderTarget] = useState<{id: string; version: number} | null>(null);
   const [destination, setDestination] = useState<Destination | null>(null);
   const [bonusTargetVersion, setBonusTargetVersion] = useState(0);
   const [errorText, setErrorText] = useState('');
@@ -84,6 +86,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
       setSession(null);
       setChallenge(null);
       setTarget(null);
+      setOrderTarget(null);
       setDestination(null);
       setBonusTargetVersion(0);
       setPhone('');
@@ -96,10 +99,11 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
       ];
       if (clientId) {
         cleanup.push(device.write(storage.checkout + '/' + clientId, null));
+        cleanup.push(clearStageFiveDrafts(config, clientId));
       }
       await Promise.all(cleanup);
     },
-    [storage],
+    [config, storage],
   );
   const auth = useMemo(() => mobileSession(api, storage.session, clearPrivate), [api, storage, clearPrivate]);
 
@@ -281,11 +285,8 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
     async function follow(link: Target) {
       try {
         if (link.type === 'order') {
-          const {data} = await auth.request<{data: {short_number?: string | number}}>({
-            path: `/client/orders/${link.id}`,
-          });
           if (isCurrent()) {
-            setDestination({title: data.short_number ? `Заказ №${data.short_number}` : 'Заказ'});
+            setOrderTarget({id: link.id, version});
           }
         } else {
           const {data} = await auth.request<{data: {type: string; value: string} | null}>({
@@ -439,10 +440,13 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
       <StatusBar barStyle="dark-content" />
       {session ? (
         <Storefront
+          key={session.client.id}
           config={config}
           api={auth.request}
+          owner={session.client.id}
           onLogout={logout}
           bonusTargetVersion={bonusTargetVersion}
+          orderTarget={orderTarget}
         />
       ) : (
         <SafeAreaView style={[styles.screen, {backgroundColor: config.background}]}>

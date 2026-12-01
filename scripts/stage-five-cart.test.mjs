@@ -1,0 +1,77 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  changeDraft, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, reconcileLine,
+  recoverCheckout, resolveCartAddition, serverLine, validPending,
+} from '../src/stageFiveCart.ts';
+
+const modifiers = [{id: 'size', quantity: 1}, {id: 'cheese', quantity: 2}];
+const item = {
+  key: 'cart-key', product_id: 'pizza', name: 'Пицца', price: 60000,
+  quantity: 2, total_price: 120000, modifiers,
+};
+const cart = {id: 'cart', revision: 'r1', branch_id: 'branch', items: [item],
+  total_amount: 120000, subtotal_amount: 120000, discount_amount: 0};
+
+test('restored draft differentiates modifiers, sizes and loyalty goods', () => {
+  const size = {...serverLine(item), quantity: 1};
+  const noCheese = {...serverLine({...item, modifiers: [{id: 'size', quantity: 1}]}), quantity: 1};
+  const points = {...serverLine({...item, stars: true}), quantity: 1};
+  const draft = [size, noCheese, points].reduce(changeDraft, emptyDraft());
+  assert.equal(draft.lines.length, 3);
+  assert.equal(draft.targets.length, 3);
+  assert.equal(draftIdentity('pizza', modifiers), draftIdentity('pizza', modifiers.toReversed()));
+});
+
+test('a durable relative add is resolved against current server quantity once and tolerates a lost mutation reply', async () => {
+  const target = resolveCartAddition(cart, {...serverLine(item), quantity: 1, pendingAdd: 1});
+  assert.equal(target.quantity, 3);
+  const updated = {...cart, items: [{...item, quantity: 3}]};
+  const calls = [];
+  const api = async request => { calls.push(request); return {data: updated}; };
+  assert.equal(await reconcileLine(api, cart, target), updated);
+  await reconcileLine(api, updated, target);
+  assert.deepEqual(calls, [
+    {path: '/client/cart/cart/items/pizza', method: 'POST', body: {quantity: 1, modifiers}},
+  ]);
+});
+
+test('removes only the selected quantity and uses the server configuration key', async () => {
+  const target = {...serverLine(item), quantity: 1};
+  const updated = {...cart, items: [{...item, quantity: 1}]};
+  const calls = [];
+  await reconcileLine(async request => { calls.push(request); return {data: updated}; }, cart, target);
+  assert.deepEqual(calls, [{path: '/client/cart/cart/items/cart-key', method: 'DELETE'}]);
+});
+
+test('checkout replay preserves owner, branch, revision, request body and key and reads canonical payment response', async () => {
+  const config = {apiUrl: 'https://test.delivest.example', registryAppId: 'reg'};
+  const body = {branch_id: 'branch', cart_id: 'cart', cart_revision: 'r1', expected_total: 4000,
+    confirmed_payment_total: 6000, fulfillment_type: 'delivery', cook_by: null, payment_method: 'online',
+    address: {street: 'Ленина', house: '1'}, cash_given: null, spend_points: null, save_payment_method: true};
+  const operation = {owner: 'owner', branch: 'branch', key: 'key', body};
+  const saved = JSON.parse(JSON.stringify(operation));
+  assert.equal(validPending(saved, 'owner'), true);
+  assert.equal(validPending(saved, 'another'), false);
+  assert.notEqual(checkoutStorageKey(config, 'owner'), checkoutStorageKey(config, 'another'));
+  const calls = [];
+  await assert.rejects(() => postCheckout(async input => { calls.push(input); throw new Error('lost'); }, operation));
+  const result = await postCheckout(async input => {
+    calls.push(input);
+    return {data: {id: 'same', payment: {confirmation_url: 'https://bank.example/same'}}};
+  }, saved);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(result, {id: 'same', url: 'https://bank.example/same'});
+});
+
+test('unknown checkout recovery selects only the branch and exact original operation key', async () => {
+  const operation = {owner: 'owner', branch: 'branch', key: 'key', body: {branch_id: 'branch'}};
+  const calls = [];
+  const found = await recoverCheckout(async input => {
+    calls.push(input);
+    return {data: {id: 'same'}};
+  }, operation);
+  assert.deepEqual(calls, [{path: '/client/orders/recovery?branch_id=branch', key: 'key'}]);
+  assert.deepEqual(found, {id: 'same', url: null});
+  await assert.rejects(() => recoverCheckout(async () => { throw new Error('not found'); }, operation));
+});

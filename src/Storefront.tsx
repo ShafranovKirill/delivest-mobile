@@ -15,6 +15,9 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import type {DiagnosticsConfig, ApiRequest} from './diagnosticsApi';
 import {FulfillmentPanel} from './FulfillmentPanel';
 import {useFulfillment} from './useFulfillment';
+import {StageFiveCartPanel} from './StageFiveCartPanel';
+import {StageFiveOrders} from './StageFiveOrders';
+import {useStageFiveCart} from './useStageFiveCart';
 import {
   adjustModifier,
   Branch,
@@ -40,7 +43,15 @@ const tabs = [
   {id: 'profile', label: 'Профиль', icon: require('./icons/profile.png')},
 ] as const;
 type Tab = (typeof tabs)[number]['id'];
-type Props = {config: DiagnosticsConfig; api: ApiRequest; onLogout: () => void; bonusTargetVersion?: number};
+type OrderMode = 'active' | 'history' | 'methods';
+type Props = {
+  config: DiagnosticsConfig;
+  api: ApiRequest;
+  owner: string;
+  onLogout: () => void;
+  bonusTargetVersion?: number;
+  orderTarget?: {id: string; version: number} | null;
+};
 
 function Photo({
   url,
@@ -74,10 +85,18 @@ function Photo({
   );
 }
 
-export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
+export function Storefront({config, api, owner, onLogout, bonusTargetVersion, orderTarget}: Props) {
   const [tab, setTab] = useState<Tab>('menu');
+  const [orderMode, setOrderMode] = useState<OrderMode | null>(null);
+  const [orderId, setOrderId] = useState<string | null>(null);
+  const [initialPayment, setInitialPayment] = useState<{id: string; url: string} | null>(null);
+  const [returnedOrderId, setReturnedOrderId] = useState<string | null>(null);
+  const presentedReceipt = useRef<string | null>(null);
   useEffect(() => {
-    if (bonusTargetVersion) setTab('bonus');
+    if (bonusTargetVersion) {
+      setOrderMode(null);
+      setTab('bonus');
+    }
   }, [bonusTargetVersion]);
   const [branchId, setBranchId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<StorefrontSnapshot | null>(null);
@@ -95,6 +114,8 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
   const [productId, setProductId] = useState<string | null>(null);
   const [selectedStory, setSelectedStory] = useState<Story | null>(null);
   const [selection, setSelection] = useState<Selection>({});
+  const [addingProduct, setAddingProduct] = useState(false);
+  const adding = useRef(false);
   const generation = useRef(0);
   const activeBranch = useRef<string | null>(branchId);
   const snapshotRef = useRef<StorefrontSnapshot | null>(null);
@@ -103,6 +124,23 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
   currentTheme.current = theme;
   snapshotRef.current = snapshot;
   activeBranch.current = branchId;
+
+  useEffect(() => {
+    if (!orderTarget) return;
+    setProductId(null);
+    setSelectedStory(null);
+    setBranchOpen(false);
+    setReturnedOrderId(orderTarget.id);
+    setOrderId(orderTarget.id);
+    setOrderMode('active');
+    setTab('profile');
+  }, [orderTarget]);
+
+  function showOrders(mode: OrderMode) {
+    setOrderId(null);
+    setOrderMode(mode);
+    setTab('profile');
+  }
 
   const refresh = useCallback(
     async (id: string, clear = false) => {
@@ -205,6 +243,14 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
         setBranchOpen(false);
         return true;
       }
+      if (orderId) {
+        setOrderId(null);
+        return true;
+      }
+      if (orderMode) {
+        setOrderMode(null);
+        return true;
+      }
       if (tab !== 'menu') {
         setTab('menu');
         return true;
@@ -212,7 +258,7 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
       return false;
     });
     return () => subscription.remove();
-  }, [productId, branchOpen, tab]);
+  }, [productId, branchOpen, tab, orderId, orderMode]);
 
   const categories = useMemo(
     () =>
@@ -238,6 +284,21 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
     addressMap: snapshot?.franchise?.address_map,
     branchRevision: snapshot?.revisions?.branches,
   });
+  const onOrder = useCallback((id: string, url?: string | null) => {
+    presentedReceipt.current = id;
+    setInitialPayment(url ? {id, url} : null);
+    setReturnedOrderId(null);
+    setOrderId(id);
+    setOrderMode('active');
+    setTab('profile');
+  }, []);
+  const basket = useStageFiveCart({api, config, owner, branch, fulfillment, onOrder});
+  const pendingReceipt = basket.pending?.receipt;
+  useEffect(() => {
+    if (pendingReceipt && !orderId && presentedReceipt.current !== pendingReceipt.id) {
+      onOrder(pendingReceipt.id, pendingReceipt.url);
+    }
+  }, [onOrder, orderId, pendingReceipt]);
   const color = theme.color;
   const styles = theme.dark ? darkStyles : lightStyles;
   const brand = snapshot?.franchise;
@@ -268,11 +329,30 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
     };
   }, [brand, config.apiUrl, config.primary, config.displayName]);
   const valid = product ? selectionValid(product, selection) : false;
+  const productActionDisabled = addingProduct || (!basket.pending && (!valid || !basket.ready));
 
   function openProduct(item: Product) {
     if (item.stopped || item.is_active === false) return;
     setSelection(initialSelection(item));
     setProductId(item.id);
+  }
+
+  async function addProduct() {
+    if (basket.pending) {
+      setProductId(null);
+      setTab('basket');
+      return;
+    }
+    if (!product || !valid || adding.current) return;
+    adding.current = true;
+    setAddingProduct(true);
+    try {
+      const added = await basket.addProduct(product, selection);
+      if (added) setProductId(null);
+    } finally {
+      adding.current = false;
+      setAddingProduct(false);
+    }
   }
 
   const branchName = branch?.name ?? 'Выберите филиал';
@@ -317,7 +397,7 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Открыть профиль"
-            onPress={() => setTab('profile')}
+            onPress={() => {setOrderMode(null); setTab('profile');}}
             style={styles.profileButton}
           >
             <Image source={tabs[3].icon} style={[styles.tabIcon, {tintColor: color}]} />
@@ -448,22 +528,43 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
             </ScrollView>
           ) : null}
         </>
+      ) : tab === 'basket' ? (
+        <StageFiveCartPanel basket={basket} branch={branch} fulfillment={fulfillment} color={color}
+          dark={theme.dark} onChooseFulfillment={() => setBranchOpen(true)} />
+      ) : tab === 'profile' && orderMode ? (
+        <View style={styles.orderContent}>
+          <Pressable accessibilityRole="button" onPress={() => {setOrderMode(null); setOrderId(null);}}>
+            <Text style={[styles.orderBack, {color}]}>‹ Профиль</Text>
+          </Pressable>
+          <StageFiveOrders api={api} config={config} branches={knownBranches} orderId={orderId}
+            visible mode={orderMode} onOpenOrder={setOrderId} onCloseOrder={() => setOrderId(null)}
+            returnedOrderId={returnedOrderId} initialPaymentUrl={initialPayment?.id === orderId ? initialPayment.url : null}
+            onOrderRead={(id) => void basket.acknowledgeReceipt(id)}
+            onShowHistory={() => showOrders('history')} color={color} dark={theme.dark} />
+        </View>
       ) : (
         <View style={styles.center}>
           <Text accessibilityRole="header" style={styles.emptyTitle}>
             {tabs.find((item) => item.id === tab)?.label}
           </Text>
           {tab === 'profile' ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={onLogout}
-              style={[styles.retry, {backgroundColor: color}]}
-            >
-              <Text style={styles.retryText}>Выйти на этом устройстве</Text>
-            </Pressable>
+            <>
+              <Pressable accessibilityRole="button" onPress={() => showOrders('active')} style={styles.profileAction}>
+                <Text style={[styles.profileActionText, {color}]}>Активные заказы</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => showOrders('history')} style={styles.profileAction}>
+                <Text style={[styles.profileActionText, {color}]}>История заказов</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => showOrders('methods')} style={styles.profileAction}>
+                <Text style={[styles.profileActionText, {color}]}>Способы оплаты</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={onLogout} style={styles.profileAction}>
+                <Text style={[styles.profileActionText, {color}]}>Выйти на этом устройстве</Text>
+              </Pressable>
+            </>
           ) : (
             <Text style={styles.muted}>
-              {tab === 'basket' ? 'Корзина пока пуста' : 'Бонусы пока недоступны'}
+              Бонусы пока недоступны
             </Text>
           )}
         </View>
@@ -474,14 +575,16 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
             key={item.id}
             accessibilityRole="tab"
             accessibilityState={{selected: tab === item.id}}
-            onPress={() => setTab(item.id)}
+            onPress={() => {setOrderMode(null); setOrderId(null); setTab(item.id);}}
             style={styles.tab}
           >
             <Image
               source={item.icon}
               style={[styles.tabIcon, {tintColor: tab === item.id ? color : '#756F72'}]}
             />
-            <Text style={[styles.tabLabel, {color: tab === item.id ? color : '#756F72'}]}>{item.label}</Text>
+            <Text style={[styles.tabLabel, {color: tab === item.id ? color : '#756F72'}]}>
+              {item.label}{item.id === 'basket' && basket.quantity > 0 ? ` · ${basket.quantity}` : ''}
+            </Text>
           </Pressable>
         ))}
       </View>
@@ -651,13 +754,15 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
                 ))}
               </ScrollView>
               <View style={styles.productBottom}>
-                <Text
-                  accessibilityLiveRegion="polite"
-                  style={[styles.configuredPrice, {backgroundColor: color}]}
-                >
-                  {money(configuredPrice(product, selection))}
-                </Text>
-                {!valid && <Text style={styles.checkoutNotice}>Выберите обязательные варианты</Text>}
+                <Pressable accessibilityRole="button" disabled={productActionDisabled}
+                  onPress={() => void addProduct()}
+                  style={[{backgroundColor: color, borderRadius: 28}, productActionDisabled && styles.disabled]}>
+                  <Text style={styles.configuredPrice}>
+                    {basket.pending ? 'Восстановить заказ'
+                      : addingProduct ? 'Добавляем…' : `В корзину · ${money(configuredPrice(product, selection))}`}
+                  </Text>
+                </Pressable>
+                {!valid && !basket.pending && <Text style={styles.checkoutNotice}>Выберите обязательные варианты</Text>}
               </View>
             </SafeAreaView>
           ) : null}
@@ -762,6 +867,10 @@ function createStyles(dark: boolean) {
     photoFallback: {backgroundColor: raised, alignItems: 'center', justifyContent: 'center'},
     footerSpace: {height: 40},
     center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14},
+    orderContent: {flex: 1},
+    orderBack: {paddingHorizontal: 20, paddingVertical: 12, fontWeight: '700'},
+    profileAction: {width: '100%', padding: 14, borderRadius: 14, backgroundColor: raised},
+    profileActionText: {fontWeight: '700', textAlign: 'center'},
     muted: {color: muted, fontSize: 14, lineHeight: 21},
     empty: {padding: 25, alignItems: 'center', gap: 9},
     emptyTitle: {fontSize: 19, fontWeight: '700', color: text, textAlign: 'center'},
