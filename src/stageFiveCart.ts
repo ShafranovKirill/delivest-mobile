@@ -118,7 +118,11 @@ export function repeatOrderNotices(order: Order, before: Cart, after: Cart): str
   const notices: string[] = [];
   for (const item of order.items ?? []) {
     if (item.gift) continue;
-    const modifiers = (item.modifiers ?? []).flatMap(({id, quantity}) => id ? [{id, quantity: quantity ?? 1}] : []);
+    const modifiers = (item.modifiers ?? []).flatMap(({id, modifier_id, quantity}) => {
+      // The order DTO's id belongs to the order snapshot, while modifier_id belongs to the catalog.
+      const choiceId = modifier_id === undefined ? id : modifier_id;
+      return choiceId ? [{id: choiceId, quantity: quantity ?? 1}] : [];
+    });
     const id = item.product_id ? draftIdentity(item.product_id, modifiers) : null;
     const delta = id ? Math.min(item.quantity, Math.max(0, added.get(id) ?? 0)) : 0;
     const details = (item.modifiers ?? []).flatMap(({name, title, quantity}) => {

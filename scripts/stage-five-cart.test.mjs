@@ -34,8 +34,10 @@ test('repeat reports the missing size and repriced addition without treating gif
     {...item, key: 'new-gift', name: 'Новый подарок', gift: true, quantity: 1},
   ]};
   const order = {items: [
-    {product_id: 'pizza', title: 'Пицца', price: 43000, base_price: 49000, quantity: 1, modifiers: small},
-    {product_id: 'pizza', title: 'Пицца', price: 60000, quantity: 1, modifiers: large},
+    {product_id: 'pizza', title: 'Пицца', price: 43000, base_price: 49000, quantity: 1,
+      modifiers: [{...small[0], id: 'snapshot-small', modifier_id: 'small'}]},
+    {product_id: 'pizza', title: 'Пицца', price: 60000, quantity: 1,
+      modifiers: [{...large[0], id: 'snapshot-large', modifier_id: 'large'}]},
     {product_id: 'old-gift', title: 'Старый подарок', price: 0, quantity: 1, gift: true},
   ]};
   assert.deepEqual(repeatOrderNotices(order, before, after), [

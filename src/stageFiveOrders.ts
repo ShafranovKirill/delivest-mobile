@@ -31,7 +31,7 @@ export type Order = {
     base_price?: number;
     quantity: number;
     gift?: boolean;
-    modifiers?: Array<{id?: string | null; name?: string; title?: string; quantity?: number}>;
+    modifiers?: Array<{id?: string | null; modifier_id?: string | null; name?: string; title?: string; quantity?: number}>;
   }>;
 };
 
