@@ -1,4 +1,18 @@
-export type Branch = {id: string; name: string; is_active?: boolean; branch_info?: {address?: string | null}};
+import type {BranchSchedule} from './orderTime';
+
+export type Branch = {
+  id: string;
+  name: string;
+  is_active?: boolean;
+  branch_info?: BranchSchedule & {
+    address?: string | null;
+    city?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    delivery?: {map_address?: boolean; address_mode_set?: boolean; show_city?: boolean} | null;
+    fulfillment_methods?: string[] | null;
+  };
+};
 export type Modifier = {
   id: string;
   name: string;
@@ -51,6 +65,7 @@ export type StorefrontSnapshot = {
     primary_color?: string | null;
     dark_primary_color?: string | null;
     default_theme?: 'light' | 'dark';
+    address_map?: boolean | null;
   };
   revisions?: Record<string, string>;
   valid_until?: string;
@@ -184,8 +199,9 @@ export async function fetchStorefront(
   if (changedDuringFetch || sections.some((name) => after.revisions[name] !== manifest.revisions[name])) {
     return bootstrap();
   }
-  const branches = (received.branches?.data ?? previous?.branches) as Branch[] | undefined;
-  const selected = branches?.find((branch) => branch.id === branchId);
+  if (received.branches) return bootstrap();
+  const branches = previous.branches;
+  const selected = previous.selected_branch;
   if (!selected) throw new Error('Филиал не найден');
   return {
     branches: branches ?? [],

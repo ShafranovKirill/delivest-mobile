@@ -57,3 +57,25 @@ test('storefront discards mixed section revisions and requests coherent bootstra
   assert.equal(result, snapshot);
   assert.equal(calls.at(-1), '/client/storefront/v1/bootstrap?branch_id=branch');
 });
+
+test('keeps the full selected schedule on unchanged branches and reloads it when the branch revision changes', async () => {
+  const branch = {id: 'branch', name: 'Филиал'};
+  const revisions = {branches: 'old', stories: 'stories', menu: 'menu', franchise: 'franchise'};
+  const selected = {...branch, branch_info: {delivery: {map_address: false}, delivery_time: 25}};
+  const snapshot = {branches: [branch], selected_branch: selected, revisions};
+  const unchanged = await fetchStorefront(async ({path}) => {
+    assert.match(path, /\/manifest/);
+    return {revisions, valid_until: '2026-12-01T10:00:00Z'};
+  }, branch.id, snapshot);
+  assert.equal(unchanged.selected_branch, selected);
+
+  const changedRevisions = {...revisions, branches: 'new'};
+  const newSnapshot = {...snapshot, revisions: changedRevisions,
+    selected_branch: {...selected, branch_info: {...selected.branch_info, delivery_time: 40}}};
+  const changed = await fetchStorefront(async ({path}) => {
+    if (path.includes('/manifest')) return {revisions: changedRevisions};
+    if (path.includes('/bootstrap')) return newSnapshot;
+    return {data: [branch], revision: 'new'};
+  }, branch.id, snapshot);
+  assert.equal(changed.selected_branch.branch_info.delivery_time, 40);
+});

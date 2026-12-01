@@ -13,6 +13,8 @@ import {
 } from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import type {DiagnosticsConfig, ApiRequest} from './diagnosticsApi';
+import {FulfillmentPanel} from './FulfillmentPanel';
+import {useFulfillment} from './useFulfillment';
 import {
   adjustModifier,
   Branch,
@@ -222,6 +224,20 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
   const visibleCategories = categoryId ? categories.filter((item) => item.id === categoryId) : categories;
   const product = categories.flatMap((item) => item.products).find((item) => item.id === productId) ?? null;
   const branch = snapshot?.selected_branch ?? knownBranches.find((item) => item.id === branchId);
+  const chooseBranchId = useCallback((id: string) => {
+    if (id === activeBranch.current) return;
+    generation.current += 1;
+    activeBranch.current = id;
+    setSnapshot(null);
+    setProductId(null);
+    setSelectedStory(null);
+    setCategoryId(null);
+    setBranchId(id);
+  }, []);
+  const fulfillment = useFulfillment(api, branch, chooseBranchId, {
+    addressMap: snapshot?.franchise?.address_map,
+    branchRevision: snapshot?.revisions?.branches,
+  });
   const color = theme.color;
   const styles = theme.dark ? darkStyles : lightStyles;
   const brand = snapshot?.franchise;
@@ -259,18 +275,13 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
     setProductId(item.id);
   }
 
-  function chooseBranch(item: Branch) {
-    setBranchOpen(false);
-    if (item.id === branchId) return;
-    generation.current += 1;
-    activeBranch.current = item.id;
-    setProductId(null);
-    setSelectedStory(null);
-    setCategoryId(null);
-    setBranchId(item.id);
-  }
-
   const branchName = branch?.name ?? 'Выберите филиал';
+  const selectedFulfillment = fulfillment.confirmed?.branchId === branch?.id ? fulfillment.confirmed : null;
+  const fulfillmentLabel = selectedFulfillment?.mode === 'delivery'
+    ? selectedFulfillment.address?.label ?? 'Доставка'
+    : selectedFulfillment?.mode === 'pickup' ? 'Самовывоз · ' + branchName
+      : selectedFulfillment?.mode === 'dine_in' ? 'В кафе · ' + branchName
+        : 'Как получить заказ · ' + branchName;
   return (
     <SafeAreaView style={styles.screen}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} />
@@ -296,11 +307,11 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
             )}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Филиал: ${branchName}. Выбрать другой`}
+              accessibilityLabel={fulfillmentLabel}
               onPress={() => setBranchOpen(true)}
               style={styles.branchButton}
             >
-              <Text style={[styles.branchName, {color}]}>{branchName} ▾</Text>
+              <Text numberOfLines={1} style={[styles.branchName, {color}]}>{fulfillmentLabel} ▾</Text>
             </Pressable>
           </View>
           <Pressable
@@ -474,43 +485,16 @@ export function Storefront({config, api, onLogout, bonusTargetVersion}: Props) {
           </Pressable>
         ))}
       </View>
-      <Modal
-        visible={branchOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setBranchOpen(false)}
-      >
-        <View style={styles.modalScrim}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setBranchOpen(false)}
-            accessibilityLabel="Закрыть выбор филиала"
-          />
-          <SafeAreaView style={styles.branchSheet} edges={['bottom']}>
-            <View style={styles.grab} />
-            <Text style={styles.sheetTitle}>Выберите филиал</Text>
-            {knownBranches
-              .filter((item) => item.is_active !== false)
-              .map((item) => (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="button"
-                  accessibilityState={{selected: item.id === branchId}}
-                  onPress={() => chooseBranch(item)}
-                  style={styles.branchRow}
-                >
-                  <View>
-                    <Text style={styles.branchRowName}>{item.name}</Text>
-                    {item.branch_info?.address ? (
-                      <Text style={styles.muted}>{item.branch_info.address}</Text>
-                    ) : null}
-                  </View>
-                  {item.id === branchId ? <Text style={{color}}>✓</Text> : null}
-                </Pressable>
-              ))}
-          </SafeAreaView>
-        </View>
-      </Modal>
+      {branchOpen ? (
+        <FulfillmentPanel
+          branch={branch}
+          branches={knownBranches}
+          fulfillment={fulfillment}
+          color={color}
+          dark={theme.dark}
+          onClose={() => setBranchOpen(false)}
+        />
+      ) : null}
       <Modal
         visible={!!selectedStory}
         transparent
@@ -748,7 +732,7 @@ function createStyles(dark: boolean) {
     topRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start'},
     logo: {width: 135, height: 34},
     brand: {fontSize: 24, fontWeight: '600', letterSpacing: -0.5},
-    branchButton: {paddingTop: 4, paddingBottom: 6},
+    branchButton: {paddingTop: 4, paddingBottom: 6, maxWidth: 280},
     branchName: {fontSize: 14, fontWeight: '600'},
     profileButton: {alignItems: 'center', padding: 8},
     navigation: {flexDirection: 'row', borderTopWidth: 1, borderTopColor: border},
