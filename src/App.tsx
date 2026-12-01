@@ -11,10 +11,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import {StageDiagnostics} from './StageDiagnostics';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 
 type AppProfile = {
   appId: string;
+  registryAppId: string;
+  versionCode: number;
   environment: 'test' | 'production';
   displayName: string;
   apiUrl: string;
@@ -78,6 +81,13 @@ function PrimaryButton({label, color, onPress, disabled = false}: {
 }
 
 export default function App(profile: AppProfile) {
+  if (profile.environment === 'test' && profile.registryAppId) {
+    return <StageDiagnostics config={profile} />;
+  }
+  return <DemoApp {...profile} />;
+}
+
+function DemoApp(profile: AppProfile) {
   const [step, setStep] = useState<Step>('phone');
   const [phone, setPhone] = useState('');
   const [tab, setTab] = useState<Tab>(tabs[0]);

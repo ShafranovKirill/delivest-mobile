@@ -26,3 +26,16 @@ adb install -r artifacts/demo-b/debug/demo-b-debug.apk
 Возьмите за пример `profiles/demo-a.json`. Укажите отдельные `appId` и `android.applicationId`, HTTPS API, домен ссылок, идентификатор push-проекта, название, версию, цвета и два PNG. Тестовые Android package имеют суффикс `.test`. Поле `android.signingKeyRef` указывает на переменную `DELIVEST_<ИМЯ>_KEYSTORE` с абсолютным путём к ключу. Пароли подаются через `DELIVEST_<ИМЯ>_STORE_PASSWORD` и `DELIVEST_<ИМЯ>_KEY_PASSWORD`. Храните значения в защищённом хранилище релизного контура.
 
 Для проверки профиля до Gradle запустите `npm run android -- <профиль> validate`. Для проверки кода и ошибок профиля используйте `npm run typecheck` и `npm test`.
+
+## Диагностика этапа 2
+
+В тестовом профиле поле `registryAppId` связывает сборку с публичной записью из админки Delivest. Профиль хранит HTTPS API. Для эмулятора можно переопределить адрес только в тестовой debug-сборке:
+
+```bash
+adb reverse tcp:4000 tcp:4000
+DELIVEST_LOCAL_API_URL=http://127.0.0.1:4000 \
+DELIVEST_LOCAL_REGISTRY_APP_ID='UUID из админки' \
+npm run android -- demo-a debug
+```
+
+Эмуляторный режим использует loopback и оставляет SDK RuStore выключенным. Диагностический экран проверяет capabilities, вход, корзину, сохранение исходной операции и повтор checkout. Серверный вызов провайдера проверяется локальной заглушкой, а Android-ссылку можно передать приложению через ADB. Публичный App Links, реальный банк и доставка RuStore проверяются на этапе 8.

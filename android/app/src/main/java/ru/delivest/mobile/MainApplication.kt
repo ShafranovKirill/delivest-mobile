@@ -15,14 +15,14 @@ class MainApplication : Application(), ReactApplication {
       useDevSupport = false,
       packageList =
         PackageList(this).packages.apply {
-          // Packages that cannot be autolinked yet can be added manually here, for example:
-          // add(MyReactNativePackage())
+          add(StageDiagnosticsPackage())
         },
     )
   }
 
   override fun onCreate() {
     super.onCreate()
+    RustoreTransport.initialize(this)
     loadReactNative(this)
   }
 }

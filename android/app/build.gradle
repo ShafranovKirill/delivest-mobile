@@ -12,6 +12,10 @@ if (profilePath == null) {
 }
 def profile = new JsonSlurper().parse(file(profilePath))
 def brandRoot = rootProject.projectDir.parentFile
+def isLocalDiagnostic = providers.environmentVariable("DELIVEST_BUILD_TYPE").orNull == "debug" &&
+    profile.environment == "test" && providers.environmentVariable("DELIVEST_LOCAL_API_URL").present
+def diagnosticApiUrl = isLocalDiagnostic ? providers.environmentVariable("DELIVEST_LOCAL_API_URL").get() : profile.apiUrl
+def registryAppId = isLocalDiagnostic ? providers.environmentVariable("DELIVEST_LOCAL_REGISTRY_APP_ID").get() : (profile.registryAppId ?: "")
 def signingRef = profile.android.signingKeyRef
 def signingStem = signingRef.replaceFirst(/_KEYSTORE$/, "")
 
@@ -77,7 +81,9 @@ android {
         resValue "color", "launch_background", profile.theme.background
         buildConfigField "String", "PROFILE_ID", JsonOutput.toJson(profile.appId)
         buildConfigField "String", "PROFILE_ENVIRONMENT", JsonOutput.toJson(profile.environment)
-        buildConfigField "String", "API_URL", JsonOutput.toJson(profile.apiUrl)
+        buildConfigField "String", "API_URL", JsonOutput.toJson(diagnosticApiUrl)
+        buildConfigField "String", "REGISTRY_APP_ID", JsonOutput.toJson(registryAppId)
+        manifestPlaceholders = [delivestLinkHost: profile.android.linkHost]
         buildConfigField "String", "LINK_HOST", JsonOutput.toJson(profile.android.linkHost)
         buildConfigField "String", "PUSH_PROJECT_ID", JsonOutput.toJson(profile.android.pushProjectId)
         buildConfigField "String", "THEME_BACKGROUND", JsonOutput.toJson(profile.theme.background)
@@ -110,6 +116,7 @@ android {
 }
 
 dependencies {
+    implementation("ru.rustore.sdk:pushclient:7.6.1")
     implementation("com.facebook.react:react-android")
     implementation("com.facebook.react:hermes-android")
 }

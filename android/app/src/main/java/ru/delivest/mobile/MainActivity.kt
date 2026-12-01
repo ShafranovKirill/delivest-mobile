@@ -16,6 +16,8 @@ class MainActivity : ReactActivity() {
           putString("environment", BuildConfig.PROFILE_ENVIRONMENT)
           putString("displayName", getString(R.string.app_name))
           putString("apiUrl", BuildConfig.API_URL)
+          putString("registryAppId", BuildConfig.REGISTRY_APP_ID)
+          putInt("versionCode", BuildConfig.VERSION_CODE)
           putString("linkHost", BuildConfig.LINK_HOST)
           putString("pushProjectId", BuildConfig.PUSH_PROJECT_ID)
           putString("background", BuildConfig.THEME_BACKGROUND)

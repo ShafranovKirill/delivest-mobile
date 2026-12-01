@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const profileNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const envNamePattern = /^DELIVEST_[A-Z0-9_]+_KEYSTORE$/;
 
@@ -113,6 +114,9 @@ export function validateProfile(name, { projectRoot = root, env = process.env, c
   const profile = object(JSON.parse(readFileSync(path, 'utf8')), 'profile');
   requireField(profile.schemaVersion === 1, 'schemaVersion must be 1');
   string(profile.appId, 'appId');
+  if (profile.registryAppId !== undefined) {
+    requireField(uuidPattern.test(profile.registryAppId), 'registryAppId must be a UUID');
+  }
   requireField(profile.environment === 'test' || profile.environment === 'production', 'environment must be test or production');
   httpsOrigin(profile.apiUrl, 'apiUrl');
   string(profile.displayName, 'displayName');
@@ -181,6 +185,13 @@ function apkMetadata(apkPath, profile, env, secrets) {
 export function build(name, type, { projectRoot = root, env = process.env } = {}) {
   requireField(type === 'debug' || type === 'release', 'build type must be debug or release');
   const { profile, path } = validateProfile(name, { projectRoot, env });
+  const localUrl = env.DELIVEST_LOCAL_API_URL;
+  const localAppId = env.DELIVEST_LOCAL_REGISTRY_APP_ID;
+  if (localUrl || localAppId) {
+    requireField(type === 'debug' && profile.environment === 'test', 'local diagnostics require a test debug build');
+    requireField(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localUrl ?? '') && Number(localUrl.split(':').at(-1)) <= 65535, 'DELIVEST_LOCAL_API_URL must be an IPv4 loopback origin');
+    requireField(uuidPattern.test(localAppId ?? ''), 'DELIVEST_LOCAL_REGISTRY_APP_ID must be a UUID');
+  }
   const signing = signingEnvironment(profile, env);
   const artifacts = join(projectRoot, 'artifacts');
   const lock = join(artifacts, '.build.lock');
