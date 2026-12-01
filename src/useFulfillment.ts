@@ -345,11 +345,7 @@ export function useFulfillment(
         setQuote(initialQuote);
         setCart(original);
         changeTime(null);
-        setError(available.maintenance
-          ? 'Кафе временно недоступно из-за технических работ.'
-          : available.paused
-            ? 'Приём заказов временно приостановлен.'
-            : 'Это время больше недоступно. Выберите другое.');
+        if (!available.paused) setError('Это время больше недоступно. Выберите другое.');
         return false;
       }
 
