@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { validateProfile } from './android.mjs';
+import { parseSignerSha256, validateProfile } from './android.mjs';
 
 const valid = {
   schemaVersion: 1,
@@ -27,6 +27,13 @@ const valid = {
   }
 };
 const pngHeader = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+
+test('parses signer SHA-256 from build-tools 36 and 37', () => {
+  const digest = '8ae5cc6887fd7e07c9287a58c10c314d60e8fa2cee47e4de71cb9e867f166717';
+  assert.equal(parseSignerSha256(`Signer #1 certificate SHA-256 digest: ${digest}\n`), digest);
+  assert.equal(parseSignerSha256(`Verifies\nV2 Signer: certificate SHA-256 digest: ${digest}\n`), digest);
+  assert.throws(() => parseSignerSha256('V2 Signer: certificate SHA-256 digest: abcd\n'), /valid signer SHA-256/);
+});
 
 function fixture(change = () => {}) {
   const projectRoot = mkdtempSync(join(tmpdir(), 'delivest-profile-test-'));

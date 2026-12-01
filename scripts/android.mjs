@@ -150,11 +150,17 @@ function buildTool(name, env) {
   return name;
 }
 
+export function parseSignerSha256(output) {
+  const match = output.match(/^\s*(?:Signer #\d+|V\d+ Signer):? certificate SHA-256 digest:\s*([0-9a-f:]+)\s*$/im);
+  const digest = match?.[1].replaceAll(':', '').toLowerCase();
+  requireField(digest && /^[0-9a-f]{64}$/.test(digest), 'apksigner did not report a valid signer SHA-256 digest');
+  return digest;
+}
+
 function apkMetadata(apkPath, profile, env, secrets) {
   const apksigner = buildTool('apksigner', env);
   const output = run(apksigner, ['verify', '--verbose', '--print-certs', apkPath], { env, secrets });
-  const cert = output.match(/Signer #1 certificate SHA-256 digest:\s*([0-9a-f:]+)/i);
-  requireField(cert, 'apksigner did not report a signer SHA-256 digest');
+  const signerCertificateSha256 = parseSignerSha256(output);
   const badging = run(buildTool('aapt', env), ['dump', 'badging', apkPath], { env, secrets });
   const packageInfo = badging.match(/^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'/m);
   requireField(packageInfo, 'aapt did not report APK package and version');
@@ -166,7 +172,7 @@ function apkMetadata(apkPath, profile, env, secrets) {
     applicationId: packageInfo[1],
     versionCode: Number(packageInfo[2]),
     versionName: packageInfo[3],
-    signerCertificateSha256: cert[1].replaceAll(':', '').toLowerCase(),
+    signerCertificateSha256,
     apkSha256: createHash('sha256').update(readFileSync(apkPath)).digest('hex'),
     createdAt: new Date().toISOString()
   };
