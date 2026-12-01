@@ -1,0 +1,115 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import javax.inject.Inject
+
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+def profilePath = providers.environmentVariable("DELIVEST_PROFILE").orNull
+if (profilePath == null) {
+    throw new GradleException("Select a brand with npm run android -- <profile> <debug|release>.")
+}
+def profile = new JsonSlurper().parse(file(profilePath))
+def brandRoot = rootProject.projectDir.parentFile
+def signingRef = profile.android.signingKeyRef
+def signingStem = signingRef.replaceFirst(/_KEYSTORE$/, "")
+
+abstract class GenerateBrandResources extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getIcon()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getLogo()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFileOperations()
+
+    @TaskAction
+    void generate() {
+        fileOperations.sync {
+            into outputDirectory
+            from(icon) {
+                into "drawable-nodpi"
+                rename { "stage_icon.png" }
+            }
+            from(logo) {
+                into "drawable-nodpi"
+                rename { "stage_logo.png" }
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def prepareBrand = tasks.register("prepare${variant.name.capitalize()}Brand", GenerateBrandResources) {
+            icon.set(new File(brandRoot, profile.theme.icon))
+            logo.set(new File(brandRoot, profile.theme.logo))
+        }
+        variant.sources.res.addGeneratedSourceDirectory(prepareBrand) { it.outputDirectory }
+    }
+}
+
+react {
+    debuggableVariants = []
+    autolinkLibrariesWithApp()
+}
+
+android {
+    namespace "ru.delivest.mobile"
+    compileSdk rootProject.ext.compileSdkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    ndkVersion rootProject.ext.ndkVersion
+
+    defaultConfig {
+        applicationId profile.android.applicationId
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode profile.android.versionCode
+        versionName profile.android.versionName
+        resValue "string", "app_name", profile.displayName.replace("'", "\\'").replace('"', '\\"')
+        resValue "color", "launch_background", profile.theme.background
+        buildConfigField "String", "PROFILE_ID", JsonOutput.toJson(profile.appId)
+        buildConfigField "String", "PROFILE_ENVIRONMENT", JsonOutput.toJson(profile.environment)
+        buildConfigField "String", "API_URL", JsonOutput.toJson(profile.apiUrl)
+        buildConfigField "String", "LINK_HOST", JsonOutput.toJson(profile.android.linkHost)
+        buildConfigField "String", "PUSH_PROJECT_ID", JsonOutput.toJson(profile.android.pushProjectId)
+        buildConfigField "String", "THEME_BACKGROUND", JsonOutput.toJson(profile.theme.background)
+        buildConfigField "String", "THEME_PRIMARY", JsonOutput.toJson(profile.theme.primary)
+        buildConfigField "String", "THEME_TEXT", JsonOutput.toJson(profile.theme.text)
+    }
+
+    buildFeatures {
+        buildConfig true
+        resValues true
+    }
+
+    signingConfigs {
+        profileKey {
+            storeFile file(providers.environmentVariable(signingRef).get())
+            storePassword providers.environmentVariable(signingStem + "_STORE_PASSWORD").get()
+            keyAlias profile.android.keyAlias
+            keyPassword providers.environmentVariable(signingStem + "_KEY_PASSWORD").get()
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.profileKey
+        }
+        release {
+            signingConfig signingConfigs.profileKey
+        }
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
+}

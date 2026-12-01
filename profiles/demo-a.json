@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "appId": "demo-a",
+  "environment": "test",
+  "apiUrl": "https://api.demo-a.example",
+  "displayName": "Демо А",
+  "android": {
+    "applicationId": "ru.delivest.demoa.test",
+    "versionCode": 1,
+    "versionName": "1.0.0",
+    "linkHost": "demo-a.example",
+    "pushProjectId": "demo-a-push",
+    "signingKeyRef": "DELIVEST_DEMO_A_KEYSTORE",
+    "keyAlias": "delivest"
+  },
+  "theme": {
+    "background": "#FFFFFF",
+    "primary": "#B51F38",
+    "text": "#211C1D",
+    "logo": "branding/demo-a/logo.png",
+    "icon": "branding/demo-a/icon.png"
+  }
+}
