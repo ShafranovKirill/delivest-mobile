@@ -13,6 +13,7 @@ type Props = {
   color: string;
   dark: boolean;
   onChooseFulfillment: () => void;
+  promoTarget: {code: string} | null;
 };
 
 const names: Record<Payment, string> = {
@@ -27,9 +28,12 @@ function cashAmount(raw: string): number | null {
   return amount > 0 ? amount : null;
 }
 
-export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, onChooseFulfillment}: Props) {
+export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, onChooseFulfillment, promoTarget}: Props) {
   const [payment, setPayment] = useState<Payment | null>(null);
-  const [promo, setPromo] = useState('');
+  const [promo, setPromo] = useState(promoTarget?.code ?? '');
+  useEffect(() => {
+    if (promoTarget) setPromo(promoTarget.code);
+  }, [promoTarget]);
   const [cash, setCash] = useState('');
   const [spendStars, setSpendStars] = useState(false);
   const [savedMethod, setSavedMethod] = useState<string | null>(null);

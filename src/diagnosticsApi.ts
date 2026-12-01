@@ -1,4 +1,5 @@
 import {NativeModules} from 'react-native';
+export {targetFromLink} from './mobileLinks';
 
 export type DiagnosticsConfig = {
   apiUrl: string;
@@ -18,6 +19,9 @@ export const device = NativeModules.StageDiagnostics as {
   write(key: string, value: string | null): Promise<void>;
   clearCookies(): Promise<void>;
   pushToken(): Promise<string | null>;
+  clearPushSession(): Promise<void>;
+  pushFixtureEnabled(): Promise<boolean>;
+  openNotificationSettings(): Promise<void>;
   notificationsAllowed(): Promise<boolean>;
 };
 
@@ -136,21 +140,4 @@ export async function restoreSession(request: ApiRequest, storage: string) {
 export async function saveSession(storage: string, session: Session, logout = false) {
   const value: StoredSession = {refresh: session.refresh_token, clientId: session.client.id, logout};
   await device.write(storage, JSON.stringify(value));
-}
-
-export function targetFromLink(raw: string, linkHost: string) {
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== 'https:' || url.host !== linkHost) {
-      return null;
-    }
-    const order = /^\/mobile\/orders\/[a-z\d_-]+\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\/?$/i.exec(url.pathname)?.[1];
-    if (order) {
-      return {type: 'order' as const, id: order};
-    }
-    const campaign = /^\/mobile\/campaign\/([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.exec(url.pathname)?.[1];
-    return campaign ? {type: 'campaign' as const, id: campaign} : null;
-  } catch {
-    return null;
-  }
 }

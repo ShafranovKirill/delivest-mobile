@@ -25,6 +25,7 @@ function fixture(request, stored = new Map()) {
     uuid: async () => `rotation-${++rotation}`,
   };
   const diagnosticsApi = load('diagnosticsApi', {
+    './mobileLinks': {},
     'react-native': {NativeModules: {StageDiagnostics: device}},
   });
   const {mobileSession} = load('mobileSession', {'./diagnosticsApi': diagnosticsApi});

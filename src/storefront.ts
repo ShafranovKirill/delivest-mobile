@@ -3,6 +3,7 @@ import type {BranchSchedule} from './orderTime';
 export type Branch = {
   id: string;
   name: string;
+  slug?: string;
   is_active?: boolean;
   branch_info?: BranchSchedule & {
     address?: string | null;
