@@ -246,7 +246,8 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
       const previous = current.lines.find(line => line.id === id);
       const target = current.targets.find(line => line.id === id);
       return {
-        id, productId: product.id, name: product.name, price: stars ? 0 : configuredPrice(product, selection),
+        id, productId: product.id, name: product.name, image_url: product.photo_variants?.[0]?.url ?? product.photo_url,
+        price: stars ? 0 : configuredPrice(product, selection),
         quantity: Math.min(99, (previous?.quantity ?? 0) + increase),
         modifiers, modifierNames: choices.map(modifier => modifier.name), stars,
         pendingAdd: !target || target.pendingAdd != null ? Math.min(99, (target?.pendingAdd ?? 0) + increase) : undefined,

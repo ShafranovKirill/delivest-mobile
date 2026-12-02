@@ -23,6 +23,14 @@ test('restored draft differentiates modifiers, sizes and loyalty goods', () => {
   assert.equal(draftIdentity('pizza', modifiers), draftIdentity('pizza', modifiers.toReversed()));
 });
 
+test('server image and modifier labels survive draft mapping without changing line identity', () => {
+  const withPhoto = {...item, image_url: '/images/pizza.webp', modifiers: [{id: 'cheese', name: 'Сыр', quantity: 2}]};
+  const line = serverLine(withPhoto);
+  assert.equal(line.image_url, '/images/pizza.webp');
+  assert.deepEqual(line.modifierNames, ['Сыр × 2']);
+  assert.equal(line.id, draftIdentity('pizza', [{id: 'cheese', quantity: 2}]));
+});
+
 test('repeat reports the missing size and repriced addition without treating gifts as goods', () => {
   const small = [{id: 'small', name: 'Маленькая', quantity: 1}];
   const large = [{id: 'large', name: 'Большая', quantity: 1}];

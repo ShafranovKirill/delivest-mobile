@@ -1,7 +1,7 @@
 package ru.delivest.mobile
 
-import android.graphics.Color
 import android.view.MotionEvent
+import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import com.facebook.react.ReactPackage
@@ -24,11 +24,6 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.CircleLayer
-import org.maplibre.android.style.layers.PropertyFactory
-import org.maplibre.android.style.sources.GeoJsonSource
-import org.maplibre.geojson.FeatureCollection
-import org.maplibre.geojson.Point
 
 class DeliveryMapPackage : ReactPackage {
   override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
@@ -51,11 +46,6 @@ class DeliveryMapManager : SimpleViewManager<DeliveryMapView>() {
   @ReactProp(name = "selectedPoint")
   fun setSelectedPoint(view: DeliveryMapView, point: ReadableMap?) {
     view.selectedPoint = point?.toLatLng()
-  }
-
-  @ReactProp(name = "markerColor", customType = "Color")
-  fun setMarkerColor(view: DeliveryMapView, color: Int?) {
-    view.markerColor = color ?: Color.rgb(98, 61, 176)
   }
 
   override fun onAfterUpdateTransaction(view: DeliveryMapView) {
@@ -81,14 +71,11 @@ class DeliveryMapView(private val reactContext: ThemedReactContext) :
   FrameLayout(reactContext), LifecycleEventListener {
   var initialPoint: LatLng? = null
   var selectedPoint: LatLng? = null
-  var markerColor: Int = Color.rgb(98, 61, 176)
-
   private val mapView = createMap(reactContext)
   private var map: MapLibreMap? = null
-  private var source: GeoJsonSource? = null
-  private var marker: CircleLayer? = null
   private var cameraTarget: LatLng? = null
   private var cameraHasSelection = false
+  private var gestureStartedAt: LatLng? = null
   private var started = false
   private var resumed = false
   private var destroyed = false
@@ -107,30 +94,38 @@ class DeliveryMapView(private val reactContext: ThemedReactContext) :
   private fun initializeMap(readyMap: MapLibreMap) {
     if (destroyed) return
     map = readyMap
+    readyMap.uiSettings.setAttributionGravity(Gravity.TOP or Gravity.END)
+    val inset = (resources.displayMetrics.density * 12).toInt()
+    readyMap.uiSettings.setAttributionMargins(inset, inset, inset, inset)
     updateSelection()
     readyMap.addOnMapClickListener { point ->
-      emit("topDeliveryPointSelected", Arguments.createMap().apply {
-        putDouble("latitude", point.latitude)
-        putDouble("longitude", point.longitude)
-      })
+      readyMap.moveCamera(CameraUpdateFactory.newLatLng(point))
+      selectPoint(point)
       true
     }
-    readyMap.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
-      if (destroyed) return@setStyle
-      val selected = GeoJsonSource(SELECTION_SOURCE)
-      selected.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
-      style.addSource(selected)
-      val selectionMarker = CircleLayer("delivery-selection", SELECTION_SOURCE).withProperties(
-        PropertyFactory.circleRadius(9f),
-        PropertyFactory.circleStrokeWidth(3f),
-        PropertyFactory.circleStrokeColor(Color.WHITE),
-      )
-      style.addLayer(selectionMarker)
-      source = selected
-      marker = selectionMarker
-      updateSelection()
-      emit("topDeliveryMapReady")
+    readyMap.addOnCameraMoveStartedListener { reason ->
+      gestureStartedAt = if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+        readyMap.cameraPosition.target
+      } else {
+        null
+      }
     }
+    readyMap.addOnCameraIdleListener {
+      val start = gestureStartedAt
+      gestureStartedAt = null
+      val target = readyMap.cameraPosition.target
+      if (start != null && target != null && target != start) selectPoint(target)
+    }
+    readyMap.setStyle(Style.Builder().fromUri(STYLE_URL)) { emit("topDeliveryMapReady") }
+  }
+
+  private fun selectPoint(point: LatLng) {
+    cameraTarget = point
+    cameraHasSelection = true
+    emit("topDeliveryPointSelected", Arguments.createMap().apply {
+      putDouble("latitude", point.latitude)
+      putDouble("longitude", point.longitude)
+    })
   }
 
   private fun createMap(context: ThemedReactContext): MapView? =
@@ -166,11 +161,6 @@ class DeliveryMapView(private val reactContext: ThemedReactContext) :
         cameraTarget = target
         cameraHasSelection = hasSelection
       }
-    }
-    marker?.setProperties(PropertyFactory.circleColor(markerColor))
-    source?.let { layerSource ->
-      if (selected == null) layerSource.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
-      else layerSource.setGeoJson(Point.fromLngLat(selected.longitude, selected.latitude))
     }
   }
 
@@ -219,7 +209,6 @@ class DeliveryMapView(private val reactContext: ThemedReactContext) :
 
   private companion object {
     const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
-    const val SELECTION_SOURCE = "delivery-selection-source"
     val DEFAULT_CENTER = LatLng(55.7558, 37.6176)
   }
 }

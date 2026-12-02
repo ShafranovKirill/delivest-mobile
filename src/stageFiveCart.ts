@@ -10,9 +10,11 @@ export type CartItem = {
   key: string;
   product_id: string;
   name: string;
+  image_url?: string | null;
   quantity: number;
   price: number;
   total_price: number;
+  base_total?: number;
   stars?: boolean;
   stars_price?: number | null;
   gift?: boolean;
@@ -44,6 +46,7 @@ export type DraftLine = {
   id: string;
   productId: string;
   name: string;
+  image_url?: string | null;
   price: number;
   quantity: number;
   stars?: boolean;
@@ -97,8 +100,8 @@ export function serverLine(item: CartItem): DraftLine {
   const modifiers = (item.modifiers ?? []).flatMap(({id, quantity}) => id ? [{id, quantity}] : []);
   return {
     id: draftIdentity(item.product_id, modifiers, item.stars), productId: item.product_id,
-    name: item.name, price: item.price, quantity: item.quantity, stars: item.stars,
-    modifiers, modifierNames: (item.modifiers ?? []).flatMap(({name}) => name ? [name] : []),
+    name: item.name, image_url: item.image_url, price: item.price, quantity: item.quantity, stars: item.stars,
+    modifiers, modifierNames: (item.modifiers ?? []).flatMap(({name, quantity}) => name ? [quantity > 1 ? `${name} × ${quantity}` : name] : []),
   };
 }
 

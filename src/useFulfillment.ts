@@ -10,6 +10,11 @@ import {orderTimes} from './orderTime';
 import type {Branch, StorefrontSnapshot} from './storefront';
 
 type Options = {addressMap?: boolean | null; branchRevision?: string};
+type CustomerMode = Exclude<Mode, 'dine_in'>;
+
+function customerMethods(branch: Branch | null | undefined): CustomerMode[] {
+  return fulfillmentMethods(branch).filter((mode): mode is CustomerMode => mode !== 'dine_in');
+}
 export type FulfillmentChoice = {
   branchId: string;
   mode: Mode;
@@ -36,7 +41,7 @@ export function useFulfillment(
   onBranchChange: (branchId: string) => void,
   options: Options = {},
 ) {
-  const [mode, changeMode] = useState<Mode>('delivery');
+  const [mode, changeMode] = useState<CustomerMode>('delivery');
   const [query, changeQuery] = useState('');
   const [address, changeAddress] = useState<Address | null>(null);
   const [suggestions, setSuggestions] = useState<Address[]>([]);
@@ -71,7 +76,7 @@ export function useFulfillment(
   const city = branch?.branch_info?.city;
   const latestDetails = freshDetails?.branch.id === branchId ? freshDetails : null;
   const currentBranch = latestDetails?.branch ?? branch;
-  const methods = useMemo(() => fulfillmentMethods(currentBranch), [currentBranch]);
+  const methods = useMemo(() => customerMethods(currentBranch), [currentBranch]);
   const settings = deliverySettings(currentBranch, latestDetails?.addressMap ?? options.addressMap);
   const candidateAddress = useMemo(
     () => address ?? (!settings.requiresCoordinates ? manualAddress(query) : null),
@@ -100,7 +105,7 @@ export function useFulfillment(
 
   useEffect(() => { setFreshDetails(null); }, [options.addressMap, options.branchRevision]);
 
-  const setMode = useCallback((value: Mode) => {
+  const setMode = useCallback((value: CustomerMode) => {
     if (value === mode) return;
     if (lastCart.current) comparisonCart.current ??= lastCart.current.cart;
     addressGeneration.current += 1;
@@ -322,7 +327,7 @@ export function useFulfillment(
         return false;
       }
       setFreshDetails({branch: currentBranch, addressMap: response.franchise?.address_map});
-      if (!fulfillmentMethods(currentBranch).includes(mode)) {
+      if (!customerMethods(currentBranch).includes(mode)) {
         setError('Этот способ получения сейчас недоступен. Выберите другой.');
         return false;
       }
