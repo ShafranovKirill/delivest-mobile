@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cartQuantityLabel, changeDraft, checkoutAddress, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, promoErrorMessage, promoMutation, reconcileLine,
+  cartQuantityLabel, changeDraft, checkoutAddress, checkoutStorageKey, draftIdentity, draftTotals, emptyDraft, postCheckout, promoErrorMessage, promoMutation, reconcileLine,
   recoverCheckout, repeatOrderNotices, resolveCartAddition, serverLine, validPending,
 } from '../src/stageFiveCart.ts';
 
@@ -130,4 +130,14 @@ test('promo feedback distinguishes common validation failures and allows retry o
   assert.match(promoErrorMessage(false, 'promo_code_used'), /лимит/i);
   assert.match(promoErrorMessage(false, 'unexpected'), /проверьте код/i);
   assert.match(promoErrorMessage(true), /убрать.*попробуйте/i);
+});
+
+test('offline totals use current quantities and omit stale discounts and rewards', () => {
+  const line = {...serverLine(item), price: 59000, quantity: 1};
+  const priced = {...cart, total_amount: 59000, discount_amount: 1000};
+  const draft = {cart: priced, lines: [line], targets: []};
+  const changed = changeDraft(draft, {...line, quantity: 2});
+  assert.deepEqual(draftTotals(changed), {cart: null, total: 118000, preliminary: true});
+  assert.equal(draftTotals(changeDraft(changed, {...line, quantity: 0})).total, 0);
+  assert.deepEqual(draftTotals(draft), {cart: priced, total: 59000, preliminary: false});
 });

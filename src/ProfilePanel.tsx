@@ -1,5 +1,5 @@
-import React, {useCallback, useState} from 'react';
-import {Image, Linking, Pressable, ScrollView, Switch, Text, View, type ImageSourcePropType} from 'react-native';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {AppState, Image, Linking, Pressable, ScrollView, Switch, Text, View, type ImageSourcePropType} from 'react-native';
 import type {ApiRequest} from './diagnosticsApi';
 import type {useMobilePush} from './useMobilePush';
 import type {Branch} from './storefront';
@@ -48,7 +48,20 @@ export function ProfileHome({
 }) {
   const styles = useProfileStyles(theme);
   const orders = useProfileResource(useCallback(async () => (await activeOrders(api)).length, [api]));
-  const cards = useProfileResource(useCallback(async () => (await savedMethods(api)).length, [api]));
+  const cards = useProfileResource(useCallback(async () => {
+    const [methods, capabilities] = await Promise.all([
+      savedMethods(api),
+      api<{saved_payment_methods_enabled?: boolean}>({path: '/client/capabilities'}).catch(() => undefined),
+    ]);
+    return {count: methods.length, canSave: capabilities?.saved_payment_methods_enabled};
+  }, [api]));
+  const refreshCards = cards.refresh;
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', next => {
+      if (next === 'active') void refreshCards();
+    });
+    return () => subscription.remove();
+  }, [refreshCards]);
   const addresses = useProfileResource(useCallback(async () => (await getProfileAddresses(api)).length, [api]));
 
   return (
@@ -59,9 +72,11 @@ export function ProfileHome({
         <ProfileShortcut styles={styles} tone="shortcutOrders" label="Мои заказы"
           detail={orders.data == null ? 'История заказов' : orders.data ? `Активных · ${orders.data}` : 'Нет активных'}
           icon={require('./icons/checkout/basket-filled.png')} onPress={() => onOrders('active')} />
-        <ProfileShortcut styles={styles} tone="shortcutMethods" label="Способы оплаты"
-          detail={cards.data ? countLabel(cards.data, 'карта', 'карты', 'карт') : cards.data === 0 ? 'Нет карт' : 'Карты'}
-          icon={require('./icons/checkout/credit-card-filled.png')} onPress={() => onOrders('methods')} />
+        {cards.data?.canSave !== false || cards.data.count > 0 ? (
+          <ProfileShortcut styles={styles} tone="shortcutMethods" label="Способы оплаты"
+            detail={cards.data?.count ? countLabel(cards.data.count, 'карта', 'карты', 'карт') : cards.data ? 'Нет карт' : 'Карты'}
+            icon={require('./icons/checkout/credit-card-filled.png')} onPress={() => onOrders('methods')} />
+        ) : null}
         <ProfileShortcut styles={styles} tone="shortcutAddresses" label="Адреса доставки"
           detail={addresses.data == null ? 'Мои адреса' : countLabel(addresses.data, 'адрес', 'адреса', 'адресов')}
           icon={require('./icons/storefront/address-home.png')} onPress={() => onNavigate('addresses')} />
@@ -163,7 +178,7 @@ function ProfilePromotions({api, branchId, dark, styles}: {
   return (
     <View style={styles.homeSection}>
       <Text accessibilityRole="header" style={styles.groupTitle}>Акции</Text>
-      <ProfileLoadState {...result} styles={styles} />
+      <ProfileLoadState {...result} styles={styles} label="Загружаем акции…" />
       {result.data?.length === 0 && !result.loading && !result.error ? (
         <View style={[styles.promotion, styles.promotionsEmpty]}>
           <Image
@@ -189,14 +204,39 @@ function ProfilePromotions({api, branchId, dark, styles}: {
   );
 }
 
-export function ProfileLoyalty({api, theme, branchId}: Props & {branchId: string}) {
+export function ProfileLoyalty({api, theme, branchId, onRedeem, rewardAvailable, rewardBusy, rewardReserved = 0}: Props & {
+  branchId: string;
+  onRedeem?: (productId: string) => Promise<boolean>;
+  rewardAvailable?: (productId: string) => boolean;
+  rewardBusy?: boolean;
+  rewardReserved?: number;
+}) {
   const styles = useProfileStyles(theme);
   const load = useCallback(() => getLoyalty(api, branchId), [api, branchId]);
   const result = useProfileResource(load);
 
+  const redeeming = useRef(false);
+  const [rewardId, setRewardId] = useState<string | null>(null);
+  const [rewardFeedback, setRewardFeedback] = useState('');
+  async function redeem(reward: {id: string; name: string}) {
+    if (!onRedeem || redeeming.current) return;
+    redeeming.current = true;
+    setRewardId(reward.id);
+    setRewardFeedback('');
+    try {
+      const added = await onRedeem(reward.id);
+      setRewardFeedback(added ? `${reward.name} · добавлено в корзину` : 'Не удалось добавить награду. Проверьте корзину.');
+    } catch {
+      setRewardFeedback('Не удалось добавить награду. Повторите ещё раз.');
+    } finally {
+      redeeming.current = false;
+      setRewardId(null);
+    }
+  }
+
   return (
     <ProfileScroll styles={styles} title="Бонусы">
-      <ProfileLoadState {...result} styles={styles} />
+      <ProfileLoadState {...result} styles={styles} label="Загружаем бонусы…" />
       {result.data && (
         <>
           <View style={[styles.card, styles.soft, styles.hero]}>
@@ -222,12 +262,24 @@ export function ProfileLoyalty({api, theme, branchId}: Props & {branchId: string
                 </View>
               ))}
               <Text accessibilityRole="header" style={styles.groupTitle}>Награды филиала</Text>
-              {result.data.products.length ? result.data.products.map(reward => (
-                <View key={reward.id} style={[styles.card, styles.entryRow]}>
-                  <Text style={styles.entryLabel}>{reward.name}</Text>
-                  <Text style={[styles.body, styles.accent]}>{reward.stars_price} ★</Text>
-                </View>
-              )) : <Text style={styles.muted}>Наград за бонусы пока нет.</Text>}
+              {rewardFeedback ? <Text style={styles.body} accessibilityLiveRegion="polite">{rewardFeedback}</Text> : null}
+              {result.data.products.length ? result.data.products.map(reward => {
+                const available = rewardAvailable?.(reward.id);
+                const affordable = (result.data?.balance ?? 0) - rewardReserved >= reward.stars_price;
+                const reason = !available ? 'Сейчас недоступна' : !affordable ? 'Недостаточно бонусов' : null;
+                return (
+                  <View key={reward.id} style={styles.card}>
+                    <View style={styles.entryRow}>
+                      <Text style={styles.entryLabel}>{reward.name}</Text>
+                      <Text style={[styles.body, styles.accent]}>{reward.stars_price} ★</Text>
+                    </View>
+                    {reason ? <Text style={styles.muted}>{reason}</Text> : onRedeem ? (
+                      <ProfileLink label={rewardId === reward.id ? 'Добавляем…' : `Добавить за ${reward.stars_price} бонусов`}
+                        onPress={() => void redeem(reward)} styles={styles} disabled={rewardBusy || !!rewardId} />
+                    ) : null}
+                  </View>
+                );
+              }) : <Text style={styles.muted}>Наград за бонусы пока нет.</Text>}
             </>
           ) : <Text style={styles.muted}>В этом филиале бонусная программа недоступна.</Text>}
         </>

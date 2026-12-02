@@ -157,6 +157,12 @@ export function repeatOrderNotices(order: Order, before: Cart, after: Cart): str
   return [...new Set(notices)];
 }
 
+export function draftTotals(draft: CartDraft) {
+  const cart = draft.targets.length ? null : draft.cart;
+  const total = cart?.total_amount ?? draft.lines.reduce((sum, line) => sum + (line.stars ? 0 : line.price * line.quantity), 0);
+  return {cart, total, preliminary: !cart};
+}
+
 export function changeDraft(draft: CartDraft, target: DraftLine): CartDraft {
   const remaining = draft.lines.filter((line) => line.id !== target.id);
   const index = draft.lines.findIndex((line) => line.id === target.id);

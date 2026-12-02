@@ -17,7 +17,7 @@ adb install -r artifacts/demo-a/debug/demo-a-debug.apk
 adb install -r artifacts/demo-b/debug/demo-b-debug.apk
 ```
 
-Команда `npm run android -- <профиль> <debug|release|validate>` выбирает один JSON из `profiles/`. Debug и release содержат встроенный JS-бандл. APK и `metadata.json` сохраняются в `artifacts/<профиль>/<тип>/`. Метаданные проверяются по APK и содержат Android package, версию, SHA-256 подписи и APK.
+Команда `npm run android -- <профиль> <debug|release|validate>` выбирает один JSON из `profiles/`. Debug и release содержат встроенный JS-бандл. APK и `metadata.json` сохраняются в `artifacts/<профиль>/<тип>/`. Протокол содержит Git SHA и признак локальных изменений, тип сборки, окружение, UUID регистрации, origin API, Android package, версию, SHA-256 подписи и APK.
 
 При первом запуске `scripts/prepare-demo-signing.sh` создаёт два локальных тестовых ключа и возвращает путь к файлу переменных окружения. По умолчанию файлы находятся в `~/.local/share/delivest-mobile/signing/`. Храните их для установки следующих сборок с теми же тестовыми package.
 
@@ -48,7 +48,7 @@ scripts/open-android-studio.sh demo-a
 
 Возьмите за пример `profiles/demo-a.json`. Укажите отдельные `appId` и `android.applicationId`, HTTPS API, домен ссылок, идентификатор push-проекта, название, версию, цвета и два PNG. Тестовые Android package имеют суффикс `.test`. Поле `android.signingKeyRef` указывает на переменную `DELIVEST_<ИМЯ>_KEYSTORE` с абсолютным путём к ключу. Пароли подаются через `DELIVEST_<ИМЯ>_STORE_PASSWORD` и `DELIVEST_<ИМЯ>_KEY_PASSWORD`. Храните значения в защищённом хранилище релизного контура.
 
-Для production обязателен UUID публичной регистрации в поле `registryAppId`.
+Для release укажите UUID публичной регистрации в поле `registryAppId` и передайте фактически опубликованный код для того же package через `DELIVEST_PUBLISHED_VERSION_CODE`. Для первой публикации используйте `0`. Код в профиле должен быть больше этого значения.
 
 Для проверки профиля до Gradle запустите `npm run android -- <профиль> validate`. Для проверки кода и ошибок профиля используйте `npm run typecheck` и `npm test`.
 

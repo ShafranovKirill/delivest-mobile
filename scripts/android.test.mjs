@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseSignerSha256, validateProfile } from './android.mjs';
+import { checkPublishedVersion, parseSignerSha256, validateProfile } from './android.mjs';
 
 const valid = {
   schemaVersion: 1,
@@ -142,4 +142,12 @@ test('rejects a trusted certificate entry without a private key', { skip: spawnS
     execute(['-importcert', '-noprompt', '-alias', 'delivest', '-file', certificate, '-keystore', trusted, '-storetype', 'PKCS12', '-storepass:env', 'DELIVEST_SAMPLE_STORE_PASSWORD']);
     assert.throws(() => validateProfile('sample', { projectRoot, env }), /android\.keyAlias.*private key/);
   } finally { cleanup(); }
+});
+
+test('release version must exceed the published code for the package', () => {
+  assert.equal(checkPublishedVersion(1, '0'), 0);
+  assert.equal(checkPublishedVersion(12, '11'), 11);
+  assert.throws(() => checkPublishedVersion(11, '11'), /exceed/);
+  assert.throws(() => checkPublishedVersion(12, undefined), /published versionCode/);
+  assert.throws(() => checkPublishedVersion(12, '1.1'), /published versionCode/);
 });

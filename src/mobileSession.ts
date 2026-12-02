@@ -10,6 +10,15 @@ export function mobileSession(
   let signingOut = false;
   const logoutKey = storage + '/logout';
 
+  async function storedOwner() {
+    if (signingOut || await device.read(logoutKey)) return null;
+    const raw = await device.read(storage);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    return !saved.logout && typeof saved.clientId === 'string' && typeof saved.refresh === 'string'
+      ? saved.clientId : null;
+  }
+
   async function restoreStored() {
     const logoutPending = await device.read(logoutKey);
     if (logoutPending) {
@@ -54,10 +63,10 @@ export function mobileSession(
     current = session;
   }
 
-  async function signOut() {
+  async function signOut(offlineOwner?: string) {
     signingOut = true;
     try {
-      const clientId = current?.client.id;
+      const clientId = current?.client.id ?? offlineOwner;
       await device.write(logoutKey, JSON.stringify({clientId}));
       await clearPrivate(clientId);
       await refresh?.catch(() => undefined);
@@ -100,7 +109,7 @@ export function mobileSession(
     }
   };
 
-  return {restore, signIn, signOut, request};
+  return {restore, storedOwner, signIn, signOut, request};
 }
 
 export type Confirmation = {

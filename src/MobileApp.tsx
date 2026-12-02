@@ -23,6 +23,7 @@ import {
 } from './diagnosticsApi';
 import {Brand, formatPhone, PrimaryButton, styles} from './loginUi';
 import {mobileSession, writeChallenge, type Challenge, type Confirmation} from './mobileSession';
+import {BasketLoader} from './BasketLoader';
 import {Storefront} from './Storefront';
 import {useMobilePush} from './useMobilePush';
 import {clearStageFiveDrafts} from './useStageFiveCart';
@@ -60,6 +61,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
     return {...keys, challenge: keys.session + '/confirmation', target: keys.session + '/target'};
   }, [config]);
 
+  const [offlineOwner, setOfflineOwner] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [ready, setReady] = useState(false);
@@ -100,6 +102,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
       currentSession.current = null;
       currentTarget.current = null;
       setSession(null);
+      setOfflineOwner(null);
       setChallenge(null);
       setTarget(null);
       setOrderTarget(null);
@@ -117,7 +120,6 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
         persistTarget(null),
       ];
       if (clientId) {
-        cleanup.push(device.write(storage.checkout + '/' + clientId, null));
         cleanup.push(clearStageFiveDrafts(config, clientId));
       }
       await Promise.all(cleanup);
@@ -126,6 +128,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   );
   const auth = useMemo(() => mobileSession(api, storage.session, clearPrivate), [api, storage, clearPrivate]);
 
+  const owner = session?.client.id ?? offlineOwner;
   const pushSessionId = session?.refresh_token.split('.')[0] ?? null;
   currentSession.current = pushSessionId;
   const push = useMobilePush(auth.request, pushSessionId, pushEnabled);
@@ -180,6 +183,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
         if ('access_token' in data) {
           await auth.signIn(data);
           setSession(data);
+          setOfflineOwner(data.client.id);
           await resetChallenge();
           setPhone('');
         } else {
@@ -199,21 +203,25 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   const connect = useCallback(
     () =>
       run(async () => {
-        const capabilities = await api<Capabilities>({path: '/client/capabilities'});
+        const storedOwner = await auth.storedOwner().catch(() => null);
+        if (storedOwner) setOfflineOwner(storedOwner);
+        const capabilities = await api<Capabilities>({path: '/client/capabilities'}).catch(error => {
+          if (error instanceof ApiError && [401, 403, 404].includes(error.status)) setOfflineOwner(null);
+          throw error;
+        });
         if (
           capabilities.android?.app_id !== config.registryAppId ||
           capabilities.android?.contract_version !== 1 ||
           !capabilities.android.device_sessions
         ) {
+          setOfflineOwner(null);
           setErrorText('Android-приложение не зарегистрировано на этом сервере.');
           return;
         }
         setPushEnabled(capabilities.android.rustore_push);
-        const savedSession = await device.read(storage.session);
         const restored = await auth.restore();
-        if (!restored && savedSession) {
-          await clearPrivate(JSON.parse(savedSession).clientId);
-        }
+        if (!restored && storedOwner) await clearPrivate(storedOwner);
+        setOfflineOwner(restored?.client.id ?? null);
         setSession(restored);
         setReady(true);
         if (restored) {
@@ -248,6 +256,12 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
     });
     return () => subscription.remove();
   }, []);
+
+  useEffect(() => {
+    if (!owner || session || !active) return;
+    const timer = setInterval(() => void connect(), 15_000);
+    return () => clearInterval(timer);
+  }, [active, connect, owner, session]);
 
   const acceptLink = useCallback(
     async (url: string | null | undefined) => {
@@ -456,7 +470,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   function logout() {
     void run(async () => {
       setReady(false);
-      await auth.signOut();
+      await auth.signOut(owner ?? undefined);
       setReady(true);
     });
   }
@@ -469,12 +483,14 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
-      {session ? (
+      {owner ? (
         <Storefront
-          key={session.client.id}
+          key={owner}
           config={config}
           api={auth.request}
-          owner={session.client.id}
+          owner={owner}
+          online={!!session}
+          onReconnect={connect}
           onLogout={logout}
           bonusTargetVersion={bonusTargetVersion}
           orderTarget={orderTarget}
@@ -589,9 +605,10 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
                   </Pressable>
                 </>
               )}
-              {!ready && (
+              {!ready && busy ? <BasketLoader label="Подключаемся…" color={config.primary} /> : null}
+              {!ready && !busy && (
                 <PrimaryButton
-                  label={busy ? 'Подключение…' : 'Повторить подключение'}
+                  label="Повторить подключение"
                   color={config.primary}
                   disabled={busy || retryDelay > 0}
                   onPress={() => void connect()}

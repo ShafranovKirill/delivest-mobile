@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import type {NativeSyntheticEvent, ViewProps} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {BasketLoader} from './BasketLoader';
 
 type Point = {latitude: number; longitude: number};
 type PickupMarker = Point & {id: string};
@@ -20,6 +21,7 @@ type Props = {
   onSelect?: (point: Point) => void;
   color: string;
   compact?: boolean;
+  dark?: boolean;
   caption?: React.ReactNode;
   savedAddress?: boolean;
   locked?: boolean;
@@ -48,7 +50,7 @@ type NativeMapProps = ViewProps & {
 const NativeDeliveryMap = requireNativeComponent<NativeMapProps>('DelivestDeliveryMap');
 const deviceLocation = NativeModules.DelivestDeliveryLocation as {currentPoint(): Promise<Point>};
 
-export function DeliveryMap({point, initialPoint, onSelect, color, compact, caption, savedAddress, locked,
+export function DeliveryMap({point, initialPoint, onSelect, color, compact, dark, caption, savedAddress, locked,
   pickupMarkers, selectedBranchId, onSelectBranch, onZoomChange, attributionTopInset}: Props) {
   const {top} = useSafeAreaInsets();
   const [mapStatus, setMapStatus] = useState<'loading' | 'retrying' | 'ready' | 'error'>('loading');
@@ -169,8 +171,8 @@ export function DeliveryMap({point, initialPoint, onSelect, color, compact, capt
               </View>
             </View>
           ) : null : (
-            <View pointerEvents="none" style={styles.loading}>
-              <Text accessibilityLiveRegion="polite" style={styles.message}>Загружаем карту…</Text>
+            <View pointerEvents="none" style={[styles.loading, dark && styles.darkLoading]}>
+              <BasketLoader label="Загружаем карту…" color={color} dark={dark} compact={compact} />
             </View>
           )}
         </>
@@ -204,6 +206,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#EFEDF0',
   },
+  darkLoading: {backgroundColor: '#292127'},
   unavailable: {flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24},
   retry: {minHeight: 44, justifyContent: 'center'},
   pinPosition: {position: 'absolute', top: '50%', left: '50%', marginLeft: -16, marginTop: -34},

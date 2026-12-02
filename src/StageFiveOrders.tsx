@@ -1,18 +1,15 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {ApiError, type ApiRequest, type DiagnosticsConfig} from './diagnosticsApi';
 import {
-  activeOrders, cancelOrder, deleteMethod, orderAddressLines, orderHistory, orderPayment, paymentAction, paymentUrl,
-  readOrder, savedMethods, subscribeToOrders, type Order, type SavedMethod,
+  activeOrders, cancelOrder, deleteMethod, guestOrderStatus, guestOrderTiming, guestPaymentStatus, orderAddressLines,
+  orderHistory, orderPayment, paymentAction, paymentUrl, readOrder, savedMethods, subscribeToOrders, terminalOrder,
+  type Order, type SavedMethod,
 } from './stageFiveOrders';
 import {money, type Branch} from './storefront';
 import {ActiveOrderCards} from './StorefrontNotices';
+import {BasketLoader} from './BasketLoader';
 
-const statusLabels: Record<string, string> = {
-  created: 'Новый', accepted: 'Принят', preparing: 'Готовится', ready: 'Готов',
-  delivering: 'В пути', completed: 'Завершён', cancelled: 'Отменён',
-};
-const methodLabels: Record<string, string> = {cash: 'Наличными', card_offline: 'Картой при получении', online: 'Онлайн'};
 const fulfillmentLabels: Record<string, string> = {delivery: 'Доставка', pickup: 'Самовывоз', dine_in: 'В кафе'};
 
 function when(value?: string | null, zone?: string | null) {
@@ -26,14 +23,6 @@ function when(value?: string | null, zone?: string | null) {
   } catch {
     return null;
   }
-}
-
-function paymentLabel(order: Order, returning: boolean) {
-  if (order.payment_method !== 'online') return methodLabels[order.payment_method] ?? 'При получении';
-  if (!order.awaiting_payment) return order.status === 'cancelled' ? 'Онлайн' : 'Оплата подтверждена';
-  const action = paymentAction(order, returning);
-  if (action === 'retry' || action === 'fallback') return 'Оплата не прошла';
-  return returning ? 'Ждём подтверждения оплаты' : 'Ожидает онлайн-оплаты';
 }
 
 export type StageFiveOrdersProps = {
@@ -88,6 +77,7 @@ export function StageFiveOrders({
   const reading = useRef<number | null>(null);
   const action = useRef(false);
   const previousId = useRef(orderId);
+  const latestDetail = useRef<Order | null>(null);
   const acknowledgedId = useRef<string | null>(null);
   const reportOrderRead = useRef(onOrderRead);
   previousId.current = orderId;
@@ -97,15 +87,22 @@ export function StageFiveOrders({
     if (!supersede && reading.current != null) return;
     const stamp = ++liveGeneration.current;
     reading.current = stamp;
+    const previous = latestDetail.current;
+    const knownStatus = previous?.id.toLowerCase() === orderId?.toLowerCase() ? previous?.status : undefined;
+    // The active list carries cancellation eligibility. Once the order leaves
+    // created, the detail endpoint is sufficient.
+    const needsActive = !orderId || !knownStatus || knownStatus === 'created';
     const [orderList, orderDetail] = await Promise.allSettled([
-      activeOrders(api), orderId ? readOrder(api, orderId) : Promise.resolve(null),
+      needsActive ? activeOrders(api) : Promise.resolve(null),
+      orderId ? readOrder(api, orderId) : Promise.resolve(null),
     ]);
     if (stamp !== liveGeneration.current) return;
     reading.current = null;
     setLiveLoading(false);
     setLiveError('');
-    if (orderList.status === 'fulfilled') setActive(orderList.value);
+    if (orderList.status === 'fulfilled' && orderList.value) setActive(orderList.value);
     if (orderDetail.status === 'fulfilled') {
+      latestDetail.current = orderDetail.value;
       setDetail(orderDetail.value);
       setUnavailable(false);
       const readId = orderDetail.value?.id ?? null;
@@ -114,6 +111,7 @@ export function StageFiveOrders({
         reportOrderRead.current(readId);
       }
     } else if (orderDetail.reason instanceof ApiError && [401, 403, 404].includes(orderDetail.reason.status)) {
+      latestDetail.current = null;
       setDetail(null);
       setUnavailable(true);
     } else {
@@ -154,7 +152,7 @@ export function StageFiveOrders({
   }, [api, mode]);
 
   useEffect(() => {
-    if (!visible || mode === 'methods') return;
+    if (!visible || mode === 'methods' || (mode === 'history' && !orderId)) return;
     let closeSocket: (() => void) | null = null;
     let socketReady = false;
     let delayedUpdate: ReturnType<typeof setTimeout> | null = null;
@@ -162,7 +160,8 @@ export function StageFiveOrders({
     setUnavailable(false);
     setLiveLoading(true);
 
-    function update() {
+    function update(changedId?: string) {
+      if (orderId && changedId && orderId.toLowerCase() !== changedId.toLowerCase()) return;
       if (!delayedUpdate) {
         delayedUpdate = setTimeout(() => {
           delayedUpdate = null;
@@ -201,8 +200,10 @@ export function StageFiveOrders({
       else stop();
     });
     const fallback = setInterval(() => {
-      if (AppState.currentState === 'active' && (!socketReady || orderId)) void refreshLive();
-    }, orderId ? 5_000 : 15_000);
+      const current = latestDetail.current;
+      const settled = orderId && current?.id.toLowerCase() === orderId.toLowerCase() && terminalOrder(current.status);
+      if ((!AppState.currentState || AppState.currentState === 'active') && !socketReady && !settled) void refreshLive();
+    }, 15_000);
     return () => {
       stop();
       listener.remove();
@@ -215,7 +216,11 @@ export function StageFiveOrders({
   useEffect(() => {
     if (!visible || (mode !== 'history' && mode !== 'methods') || orderId) return;
     void refreshPage();
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') void refreshPage();
+    });
     return () => {
+      listener.remove();
       pageGeneration.current += 1;
       pageReading.current = null;
     };
@@ -270,7 +275,10 @@ export function StageFiveOrders({
     setActionError('');
     try {
       const result = await cancelOrder(api, id);
-      if (previousId.current === id) setDetail(result);
+      if (previousId.current === id) {
+        latestDetail.current = result;
+        setDetail(result);
+      }
     } catch (error) {
       if (error instanceof ApiError && [403, 404, 422].includes(error.status)) {
         setCancelSuppressed(previous => new Set(previous).add(id));
@@ -332,32 +340,37 @@ export function StageFiveOrders({
   }
 
   if (!visible) return null;
-  if (storefront) return <ActiveOrderCards orders={active} theme={{color, dark}} onOpen={onOpenOrder} />;
+  if (storefront) return (
+    <>
+      <ActiveOrderCards orders={active} branches={branches} theme={{color, dark}} onOpen={onOpenOrder} />
+      {liveLoading && !active.length ? <BasketLoader label="Загружаем заказы…" color={color} dark={dark} compact /> : null}
+      {liveError ? <View><Text style={subtle} accessibilityLiveRegion="polite">{liveError}</Text>
+        <Control label="Повторить" color={color} onPress={() => void refreshLive()} />
+      </View> : null}
+    </>
+  );
   if (orderId && mode !== 'methods') {
     const order = detail?.id.toLowerCase() === orderId.toLowerCase() ? detail : null;
     const actionKind = order ? paymentAction(order, returning(order.id)) : null;
     const canCancel = order && !cancelSuppressed.has(order.id) && order.status === 'created'
       && active.some(row => row.id === order.id && row.can_cancel === true);
     const branch = order ? branchOf(order) : undefined;
-    const delivery = order?.fulfillment_type === 'delivery';
-    const timing = order ? when(delivery
-      ? order.promised_delivery_at ?? order.estimated_delivery_at ?? order.cook_by
-      : order.cook_by ?? order.estimated_ready_at, branch?.branch_info?.timezone) : null;
+    const timing = order ? guestOrderTiming(order, branch?.branch_info?.timezone) : null;
     return (
       <ScrollView contentContainerStyle={styles.content}>
-        {liveLoading && !order ? <ActivityIndicator color={color} /> : null}
+        {liveLoading && !order ? <BasketLoader label="Загружаем заказ…" color={color} dark={dark} /> : null}
         {unavailable ? <Text style={heading} accessibilityRole="header">Заказ недоступен</Text> : null}
         {order ? (
           <>
             <Text style={heading} accessibilityRole="header">Заказ №{numberOf(order)}</Text>
             <View style={card}>
-              <Text style={title}>{branchName(order)} · {statusLabels[order.status] ?? order.status}</Text>
-              <Text style={subtle} accessibilityLiveRegion="polite">{paymentLabel(order, returning(order.id))}</Text>
+              <Text style={title}>{branchName(order)} · {guestOrderStatus(order.status)}</Text>
+              <Text style={subtle} accessibilityLiveRegion="polite">{guestPaymentStatus(order, returning(order.id))}</Text>
               <Text style={subtle}>{fulfillmentLabels[order.fulfillment_type] ?? order.fulfillment_type}</Text>
               {orderAddressLines(order, branch?.branch_info?.address).map((line, index) => (
                 <Text key={index} style={subtle}>{line}</Text>
               ))}
-              {timing ? <Text style={subtle}>Получение · {timing}</Text> : null}
+              {timing ? <Text style={subtle}>{timing}</Text> : null}
               {actionKind ? <Control
                 color={color} disabled={actionBusy}
                 label={actionKind === 'retry' ? 'Повторить оплату' : actionKind === 'fallback' ? 'Оплатить другим способом' : 'Перейти к оплате'}
@@ -407,7 +420,7 @@ export function StageFiveOrders({
     return (
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={heading} accessibilityRole="header">Сохранённые способы оплаты</Text>
-        {pageLoading && !methods.length ? <ActivityIndicator color={color} /> : null}
+        {pageLoading && !methods.length ? <BasketLoader label="Загружаем способы оплаты…" color={color} dark={dark} /> : null}
         {!pageLoading && !pageError && !methods.length ? <Text style={subtle}>Сохранённых способов пока нет</Text> : null}
         {methods.map(method => (
           <View key={method.id} style={card}>
@@ -431,13 +444,13 @@ export function StageFiveOrders({
   return (
     <ScrollView contentContainerStyle={styles.content}>
       <Text style={heading} accessibilityRole="header">{isHistory ? 'История заказов' : 'Активные заказы'}</Text>
-      {loading && !rows.length ? <ActivityIndicator color={color} /> : null}
+      {loading && !rows.length ? <BasketLoader label="Загружаем заказы…" color={color} dark={dark} /> : null}
       {!loading && !error && !rows.length ? <Text style={subtle}>{isHistory ? 'История пока пуста' : 'Активных заказов нет'}</Text> : null}
       {rows.map(order => (
         <Pressable key={order.id} style={card} accessibilityRole="button" onPress={() => onOpenOrder(order.id)}>
           <Text style={title}>Заказ №{numberOf(order)} · {money(order.total_amount)}</Text>
-          <Text style={subtle}>{branchName(order)} · {statusLabels[order.status] ?? order.status}</Text>
-          <Text style={subtle}>{fulfillmentLabels[order.fulfillment_type] ?? order.fulfillment_type} · {paymentLabel(order, returning(order.id))}</Text>
+          <Text style={subtle}>{branchName(order)} · {guestOrderStatus(order.status)}</Text>
+          <Text style={subtle}>{fulfillmentLabels[order.fulfillment_type] ?? order.fulfillment_type} · {guestPaymentStatus(order, returning(order.id))}</Text>
           {isHistory && order.inserted_at ? <Text style={subtle}>{when(order.inserted_at, branchOf(order)?.branch_info?.timezone)}</Text> : null}
         </Pressable>
       ))}

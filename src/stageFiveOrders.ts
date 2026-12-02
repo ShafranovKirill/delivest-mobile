@@ -46,6 +46,54 @@ export type Order = {
   }>;
 };
 
+const guestStatusLabels: Record<string, string> = {
+  created: 'На проверке',
+  accepted: 'Принят',
+  preparing: 'Готовится',
+  ready: 'Готов',
+  delivering: 'В пути',
+  completed: 'Завершён',
+  cancelled: 'Отменён',
+};
+
+export function guestOrderStatus(status: string) {
+  return guestStatusLabels[status] ?? status;
+}
+
+export function terminalOrder(status: string) {
+  return status === 'completed' || status === 'cancelled';
+}
+
+export function guestPaymentStatus(order: Order, returning = false) {
+  if (order.payment_method === 'cash') return 'Наличными';
+  if (order.payment_method === 'card_offline') return 'Картой при получении';
+  if (order.payment_method !== 'online') return 'При получении';
+  if (!order.awaiting_payment) return order.status === 'cancelled' ? 'Онлайн' : 'Оплата подтверждена';
+  const action = paymentAction(order, returning);
+  if (action === 'retry' || action === 'fallback') return 'Оплата не прошла';
+  return returning ? 'Ждём подтверждения оплаты' : 'Ожидает онлайн-оплаты';
+}
+
+export function guestOrderTiming(order: Order, timezone?: string | null) {
+  const delivery = order.fulfillment_type === 'delivery';
+  const confirmed = delivery ? order.promised_delivery_at ?? order.cook_by : order.cook_by;
+  const estimated = delivery ? order.estimated_delivery_at : order.estimated_ready_at;
+  const value = confirmed ?? estimated;
+  if (!value) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  try {
+    const time = new Intl.DateTimeFormat('ru-RU', {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+      timeZone: timezone || undefined,
+    }).format(date);
+    if (!confirmed) return `Ориентировочное время · ${time}`;
+    return delivery && order.promised_delivery_at ? `Доставка до ${time}` : `Получение к ${time}`;
+  } catch {
+    return null;
+  }
+}
+
 export function orderAddressLines(order: Order, pickupAddress?: string | null) {
   const {address} = order;
   const street = address?.formatted?.trim() || [address?.city, address?.street, address?.house].filter(Boolean).join(', ');
@@ -143,7 +191,7 @@ type SocketOptions = {
   api: ApiRequest;
   apiUrl: string;
   onReady: (ready: boolean) => void;
-  onUpdate: () => void;
+  onUpdate: (orderId?: string) => void;
   tokenDenied: (error: unknown) => boolean;
 };
 
@@ -244,7 +292,7 @@ export function subscribeToOrders({api, apiUrl, onReady, onUpdate, tokenDenied}:
           last.set(update.order.id, signature);
           const oldest = last.keys().next().value;
           if (oldest && last.size > 200) last.delete(oldest);
-          onUpdate();
+          onUpdate(update.order.id);
         }
       };
     } catch (error) {

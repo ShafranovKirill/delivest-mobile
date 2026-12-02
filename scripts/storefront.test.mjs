@@ -6,6 +6,7 @@ import {
   initialStorefrontBranch,
   initialSelection,
   selectionValid,
+  readStorefrontCache,
   toggleModifier,
 } from '../src/storefront.ts';
 
@@ -90,4 +91,15 @@ test('storefront restores a saved branch and falls back when it is unavailable',
   assert.equal(initialStorefrontBranch(branches, 'closed'), center);
   assert.equal(initialStorefrontBranch(branches, 'removed'), center);
   assert.equal(initialStorefrontBranch([closed], null), undefined);
+});
+
+test('disk catalog must match the registration, branch and supported format', () => {
+  const branch = {id: 'branch', name: 'Филиал'};
+  const snapshot = {branches: [branch], selected_branch: branch, menu: [], revisions: {menu: 'first'}};
+  const record = JSON.stringify({version: 1, registration: 'app-a', savedAt: 123, snapshot});
+  assert.deepEqual(readStorefrontCache(record, 'app-a', branch.id), {snapshot, savedAt: 123});
+  assert.equal(readStorefrontCache(null, 'app-a', branch.id), null);
+  assert.throws(() => readStorefrontCache(record, 'app-b', branch.id));
+  assert.throws(() => readStorefrontCache(record, 'app-a', 'another-branch'));
+  assert.throws(() => readStorefrontCache('{"version":2}', 'app-a', branch.id));
 });

@@ -26,7 +26,9 @@ export function useMobilePush(api: ApiRequest, sessionId: string | null, enabled
           if (!current) return;
           setAllowed(permission);
           const fixture = await device.pushFixtureEnabled();
-          const token = enabled || fixture ? await device.pushToken().catch(() => null) : null;
+          const transportEnabled = enabled || fixture;
+          const token = permission && transportEnabled ? await device.pushToken() : null;
+          if (!token && permission && transportEnabled) return;
           const installationId = await device.installationId();
           if (!current) return;
 
@@ -38,7 +40,7 @@ export function useMobilePush(api: ApiRequest, sessionId: string | null, enabled
           }
           if (current) setRegistered(Boolean(token));
         } catch {
-          if (current) setRegistered(false);
+          // Keep the last known registration until the next sync.
         }
       });
     };

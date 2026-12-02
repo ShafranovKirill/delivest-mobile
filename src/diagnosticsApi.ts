@@ -17,6 +17,7 @@ export const device = NativeModules.StageDiagnostics as {
   installationId(): Promise<string>;
   read(key: string): Promise<string | null>;
   write(key: string, value: string | null): Promise<void>;
+  clearStoragePrefix(prefix: string): Promise<void>;
   clearCookies(): Promise<void>;
   pushToken(): Promise<string | null>;
   clearPushSession(): Promise<void>;
@@ -37,13 +38,14 @@ export class ApiError extends Error {
 
 export function diagnosticsApi(config: DiagnosticsConfig) {
   async function request<T>({
-    path, method = 'GET', body, access, key,
+    path, method = 'GET', body, access, key, signal,
   }: {
     path: string;
     method?: string;
     body?: unknown;
     access?: string;
     key?: string;
+    signal?: AbortSignal;
   }): Promise<T> {
     const headers: Record<string, string> = {
       Accept: 'application/json',
@@ -60,7 +62,10 @@ export function diagnosticsApi(config: DiagnosticsConfig) {
       headers['Idempotency-Key'] = key;
     }
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), 12_000);
+    const abort = () => timeout.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener('abort', abort);
+    const timer = setTimeout(abort, 12_000);
     try {
       const response = await fetch(config.apiUrl + path, {
         method,
@@ -76,6 +81,7 @@ export function diagnosticsApi(config: DiagnosticsConfig) {
       return response.status === 204 ? undefined as T : await response.json();
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
     }
   }
 

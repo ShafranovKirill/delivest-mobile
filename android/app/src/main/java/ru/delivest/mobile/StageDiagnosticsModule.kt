@@ -84,6 +84,15 @@ class StageDiagnosticsModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
+  fun clearStoragePrefix(prefix: String, promise: Promise) = safely(promise) {
+    require(prefix.endsWith("/") && prefix.length > 1)
+    val edit = preferences.edit()
+    preferences.all.keys.filter { it.startsWith("sealed_$prefix") }.forEach { edit.remove(it) }
+    check(edit.commit())
+    null
+  }
+
+  @ReactMethod
   fun clearCookies(promise: Promise) {
     com.facebook.react.bridge.UiThreadUtil.runOnUiThread {
       val cookies = CookieManager.getInstance()

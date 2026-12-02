@@ -80,6 +80,19 @@ export type StorefrontSnapshot = {
   revisions?: Record<string, string>;
   valid_until?: string;
 };
+export function readStorefrontCache(raw: string | null, registration: string, branchId: string) {
+  if (!raw) return null;
+  const entry = JSON.parse(raw);
+  const snapshot = entry?.snapshot as StorefrontSnapshot | undefined;
+  if (entry?.version !== 1 || entry.registration !== registration || !Number.isFinite(entry.savedAt) ||
+      snapshot?.selected_branch?.id !== branchId || !Array.isArray(snapshot.branches) ||
+      !Array.isArray(snapshot.menu) || !snapshot.revisions?.menu ||
+      !snapshot.menu.every(category => category && typeof category.id === 'string' && Array.isArray(category.products))) {
+    throw new Error('Сохранённое меню повреждено.');
+  }
+  return {snapshot, savedAt: entry.savedAt as number};
+}
+
 export type Selection = Record<string, Record<string, number>>;
 
 export function money(kopecks: number): string {
@@ -189,6 +202,9 @@ export async function fetchStorefront(
   };
   if (previous?.selected_branch?.id !== branchId) return bootstrap();
   const manifest = await request<Manifest>({path: `/client/storefront/v1/manifest?${scope}`});
+  if (sections.every(name => previous.revisions?.[name] === manifest.revisions[name])) {
+    return {...previous, revisions: manifest.revisions, valid_until: manifest.valid_until};
+  }
   const entries = await Promise.all(
     sections.map(async (name) => {
       if (previous.revisions?.[name] === manifest.revisions[name]) return [name, undefined] as const;

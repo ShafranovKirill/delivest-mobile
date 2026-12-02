@@ -1,3 +1,5 @@
+import {BasketLoader} from './BasketLoader';
+import {draftTotals} from './stageFiveCart';
 import React, {useCallback, useEffect, useState} from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import type {Branch, Category, Product} from './storefront';
@@ -54,10 +56,10 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
   const sheetBackground = dark ? '#211B1D' : '#FFFFFF';
   const quantityBackground = dark ? '#3A3032' : '#F3F4F6';
   const stopped = draft.cart?.items.some(item => !item.gift && (item.stopped || item.unavailable)) ?? false;
-  const giftItems = (draft.cart?.items ?? []).filter(item => item.gift);
+  const {cart: pricedCart, total: cartTotal, preliminary} = draftTotals(draft);
+  const giftItems = (pricedCart?.items ?? []).filter(item => item.gift);
   const inCart = new Set(draft.lines.map(line => line.productId));
-  const sideCategories = categories.filter(category => /напит|закуск|десерт|соус|добав/i.test(category.name));
-  const availableByCategory = [...new Set([...sideCategories, ...categories])].map(category => (
+  const availableByCategory = categories.map(category => (
     category.products.filter(product => !product.stopped && product.is_active !== false && !inCart.has(product.id))
   ));
   const recommendationCandidates = [...availableByCategory.flatMap(products => products.slice(0, 1)), ...availableByCategory.flat()];
@@ -65,9 +67,8 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
   const serverItems = new Map((draft.cart?.items ?? []).filter(item => !item.gift).map(item => [
     `${item.product_id}|${item.stars ? 'stars' : 'regular'}|${(item.modifiers ?? []).filter(modifier => modifier.id).map(modifier => `${modifier.id}:${modifier.quantity}`).sort().join(',')}`, item,
   ]));
-  const cartTotal = draft.cart?.total_amount ?? draft.lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
   const choice = fulfillment.confirmed;
-  const quoteAddress = !pending && !showingCheckout && draft.lines.length > 0 && choice?.mode === 'delivery' ? choice.address : null;
+  const quoteAddress = basket.online && !preliminary && !pending && !showingCheckout && draft.lines.length > 0 && choice?.mode === 'delivery' ? choice.address : null;
   const quoteBranch = choice?.branchId;
   const {requiresCoordinates} = fulfillment;
   const loadDelivery = useCallback(async () => {
@@ -79,8 +80,8 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
   const quote = delivery && delivery.address === quoteAddress && delivery.branchId === quoteBranch && delivery.subtotal === cartTotal
     ? delivery.quote : null;
   const deliveryFee = quote?.status === 'ok' || quote?.status === 'below_minimum' ? quote.price : null;
-  const checkoutTotal = money(cartTotal + (deliveryFee ?? 0));
-  const deliveryLabel = choice?.mode === 'pickup' ? 'Бесплатно' : deliveryFee != null ? money(deliveryFee)
+  const checkoutTotal = money(cartTotal + (preliminary ? 0 : deliveryFee ?? 0));
+  const deliveryLabel = preliminary ? 'Уточним при пересчёте' : choice?.mode === 'pickup' ? 'Бесплатно' : deliveryFee != null ? money(deliveryFee)
     : quoteAddress ? 'Уточним при оформлении' : 'После выбора адреса';
 
   useEffect(() => {
@@ -161,10 +162,12 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
           <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
             <Text style={[styles.heading, {color: theme.text}]}>Восстановление заказа</Text>
             <Text style={{color: theme.muted}}>Вернёмся к сохранённому оформлению с теми же данными.</Text>
-            {button('Восстановить заказ', () => void basket.retry(), {primary: true, disabled: busy})}
+            {button('Восстановить заказ', () => void basket.retry(), {primary: true, disabled: busy || !basket.online})}
+            {!basket.online ? <Text style={{color: theme.muted}}>Подключитесь к сети, чтобы восстановить заказ.</Text> : null}
           </View>
         </>
       ) : null}
+      {busy ? <BasketLoader label={pending ? 'Восстанавливаем заказ…' : 'Обновляем корзину…'} color={color} dark={dark} compact /> : null}
       {error ? <Text accessibilityRole="alert" style={{color: theme.text}}>{error}</Text> : null}
       {!pending ? (
         <>
@@ -172,7 +175,7 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
             const serverItem = serverItems.get(line.id);
             const unavailable = serverItem?.stopped || serverItem?.unavailable;
             const imageUrl = mediaUrl(serverItem?.image_url ?? line.image_url, apiUrl);
-            const matchingItem = serverItem?.quantity === line.quantity ? serverItem : undefined;
+            const matchingItem = pricedCart && serverItem?.quantity === line.quantity ? serverItem : undefined;
             const total = matchingItem?.total_price ?? line.price * line.quantity;
             const previousTotal = matchingItem?.base_total;
             const cannotIncrease = busy || unavailable || line.quantity >= 99;
@@ -308,10 +311,11 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
               {promoControls}
               <View style={styles.details}>
                 <Text accessibilityRole="header" style={[styles.heading, {color: theme.text}]}>Детали</Text>
-                {detailLine(cartQuantityLabel(basket.quantity), money(draft.cart?.subtotal_amount ?? cartTotal))}
-                {draft.cart?.discount_amount ? detailLine('Скидка', `−${money(draft.cart.discount_amount)}`) : null}
+                {preliminary ? <Text style={{color: theme.text}}>Предварительная сумма. Скидки, бонусы и доставка уточняются при пересчёте.</Text> : null}
+                {detailLine(cartQuantityLabel(basket.quantity), money(pricedCart?.subtotal_amount ?? cartTotal))}
+                {pricedCart?.discount_amount ? detailLine('Скидка', `−${money(pricedCart.discount_amount)}`) : null}
                 {detailLine(choice?.mode === 'pickup' ? 'Самовывоз' : 'Доставка', deliveryLabel)}
-                {detailLine('Бонусы', draft.cart ? `+${draft.cart.points_earned ?? 0}` : '—')}
+                {detailLine('Бонусы', pricedCart ? `+${pricedCart.points_earned ?? 0}` : 'Уточним при пересчёте')}
                 {stopped ? <Text style={styles.checkoutWarning}>Уберите недоступные товары</Text> : null}
               </View>
             </>

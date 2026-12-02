@@ -1,3 +1,5 @@
+import {BasketLoader} from './BasketLoader';
+import {draftTotals} from './stageFiveCart';
 import React, {useEffect, useMemo, useState} from 'react';
 import {Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -199,7 +201,7 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   onChooseFulfillment: (mode?: Mode) => void; promoControls: React.ReactNode; dark: boolean; color: string; apiUrl: string; visible: boolean;
 }) {
   const theme = palette(dark);
-  const {draft, paymentConfig, preview, busy, error, clearPreview} = basket;
+  const {draft, paymentConfig, paymentState, preview, busy, error, clearPreview, refreshPayment, online} = basket;
   const selected = fulfillment.confirmed;
   const mode = selected?.mode ?? fulfillment.mode;
   const delivery = mode === 'delivery';
@@ -212,13 +214,17 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   const [editComment, setEditComment] = useState(false);
   const [spendStars, setSpendStars] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [quote, setQuote] = useState<{address: Address; result: DeliveryQuote | null} | null>(null);
+  const [quote, setQuote] = useState<{address: Address; branchId: string; subtotal: number; result: DeliveryQuote | null} | null>(null);
   const [quoteRequest, retryQuote] = useState(0);
   const activePayment = payment && paymentConfig.methods.includes(payment) ? payment : paymentConfig.methods[0];
-  const cartTotal = draft.cart?.total_amount ?? draft.lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
+  const {cart: pricedCart, total: cartTotal, preliminary} = draftTotals(draft);
+  const branchId = branch?.id;
   const address = delivery ? selected?.address ?? null : null;
   const addressReady = !!address?.street?.trim() && (!fulfillment.showCity || !!address.city?.trim());
-  const currentQuote = quote?.address === address ? quote.result : undefined;
+  const stars = preview?.stars ?? (spendStars ? basket.maxStars : 0);
+  const subtotal = (preview?.cart.total_amount ?? cartTotal) - stars * 100;
+  const currentQuote = quote?.address === address && quote.branchId === branchId && quote.subtotal === subtotal
+    ? quote.result : undefined;
   const schedule = useMemo(() => currentQuote?.minutes != null
     ? orderTimes(branch?.branch_info, mode, currentQuote.minutes, new Date(), draft.cart?.prep_minutes)
     : fulfillment.schedule,
@@ -227,15 +233,25 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   const pickedTime = time ?? (!schedule.asap ? firstSlot ?? null : null);
   const timeAvailable = schedule.isAvailable(pickedTime);
   const estimatedFee = currentQuote?.price ?? null;
-  const fee = preview?.delivery ?? estimatedFee;
-  const stars = preview?.stars ?? (spendStars ? basket.maxStars : 0);
-  const total = preview?.total ?? Math.max(0, cartTotal + (fee ?? 0) - stars * 100);
-  const lines = preview?.cart.items ?? draft.cart?.items;
+  const fee = preview?.delivery ?? (preliminary ? null : estimatedFee);
+  const total = preview?.total ?? Math.max(0, subtotal + (fee ?? 0));
+  const lines = preview?.cart.items ?? pricedCart?.items;
   const options: CheckoutOptions | null = activePayment ? {
     payment: activePayment, time: pickedTime, comment, spendStars,
-    savedMethod: activePayment === 'online' ? savedMethod : null,
-    saveMethod: activePayment === 'online' && saveMethod,
+    savedMethod: activePayment === 'online' && paymentConfig.allowSaved && paymentConfig.saved.some(method => method.id === savedMethod) ? savedMethod : null,
+    saveMethod: activePayment === 'online' && paymentConfig.allowSaved && saveMethod,
   } : null;
+
+  useEffect(() => {
+    if (visible && online) void refreshPayment().catch(() => undefined);
+  }, [online, refreshPayment, visible]);
+
+  useEffect(() => {
+    if (paymentState !== 'ready') return;
+    if (payment && !paymentConfig.methods.includes(payment)) setPayment(null);
+    if (!paymentConfig.allowSaved) setSaveMethod(false);
+    if (!paymentConfig.saved.some(method => method.id === savedMethod)) setSavedMethod(null);
+  }, [payment, paymentConfig, paymentState, savedMethod]);
 
   useEffect(() => {
     setTime(null);
@@ -243,17 +259,17 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   }, [selected?.branchId, selected?.mode, selected?.address, clearPreview]);
 
   useEffect(() => {
-    if (!visible || !delivery || !address || !addressReady || !branch?.id) return;
+    if (!online || !visible || !delivery || !address || !addressReady || !branchId) return;
     let current = true;
-    const branchId = branch.id;
+    const scope = {address, branchId, subtotal};
     const timer = setTimeout(() => {
-      void getQuote(api, branchId, address, cartTotal, fulfillment.requiresCoordinates).then(
-        result => {if (current) setQuote({address, result});},
-        () => {if (current) setQuote({address, result: null});},
+      void getQuote(api, branchId, address, subtotal, fulfillment.requiresCoordinates).then(
+        result => {if (current) setQuote({...scope, result});},
+        () => {if (current) setQuote({...scope, result: null});},
       );
     }, 250);
     return () => {current = false; clearTimeout(timer);};
-  }, [address, addressReady, api, branch?.id, cartTotal, delivery, fulfillment.requiresCoordinates, quoteRequest, visible]);
+  }, [address, addressReady, api, branchId, delivery, fulfillment.requiresCoordinates, online, quoteRequest, subtotal, visible]);
 
   function change(action: () => void) {
     basket.clearPreview();
@@ -274,7 +290,7 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   const addressLabel = delivery ? formatDeliveryAddress(address) : branch?.branch_info?.address ?? branch?.name;
   const deliveryBlocked = delivery && (!addressReady || currentQuote?.status !== 'ok');
   const stopped = draft.cart?.items.some(item => !item.gift && (item.stopped || item.unavailable));
-  const cannotSubmit = busy || !options || !selected || !timeAvailable || deliveryBlocked || !!stopped;
+  const cannotSubmit = !online || paymentState !== 'ready' || busy || !options || !selected || !timeAvailable || deliveryBlocked || !!stopped;
   const goods = cartQuantityLabel(basket.quantity);
 
   return (
@@ -282,6 +298,13 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
       <Text accessibilityRole="header" style={[styles.headline, {color: theme.ink}]}>
         {delivery ? 'Заказ на доставку' : 'Заказ на самовывоз'}
       </Text>
+      {!online ? <Text accessibilityRole="alert" style={styles.error}>Подключитесь к сети, чтобы оформить заказ.</Text> : null}
+      {online && paymentState === 'loading' ? <BasketLoader label="Обновляем способы оплаты…" color={color} dark={dark} compact /> : null}
+      {online && (paymentState === 'error' || (paymentState === 'ready' && !paymentConfig.methods.length)) ? <>
+        <Text accessibilityRole="alert" style={styles.error}>{paymentState === 'error'
+          ? 'Не удалось обновить способы оплаты.' : 'Филиал временно не принимает оплату.'}</Text>
+        <Action label="Повторить" color={color} disabled={busy} onPress={() => void refreshPayment().catch(() => undefined)} />
+      </> : null}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {preview?.changes.length ? <View style={[styles.timeCard, {backgroundColor: theme.field}]}>
         {preview.changes.map((notice, index) => <Text key={index} style={[styles.caption, {color: theme.ink}]}>{notice}</Text>)}
@@ -296,6 +319,9 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
         <Row icon={artwork[mode]} title={addressLabel || addressCaption} theme={theme} disabled={busy}
           onPress={() => onChooseFulfillment(mode)} />
       </View>
+      {online && delivery && addressReady && currentQuote === undefined && !busy ? (
+        <BasketLoader label="Рассчитываем доставку…" color={color} dark={dark} compact />
+      ) : null}
       {delivery && selected && currentQuote === null ? (
         <Pressable accessibilityRole="button" onPress={() => {setQuote(null); retryQuote(value => value + 1);}}>
           <Text style={styles.error}>Не удалось рассчитать доставку. Повторить</Text>
@@ -369,14 +395,15 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
         ) : null}
       </View>
       <View style={styles.amounts}>
-        {amount('Товары', money((preview?.cart ?? draft.cart)?.subtotal_amount ?? cartTotal))}
-        {(preview?.cart ?? draft.cart)?.discount_amount ? amount('Скидка', '−' + money((preview?.cart ?? draft.cart)!.discount_amount)) : null}
+        {amount('Товары', money((preview?.cart ?? pricedCart)?.subtotal_amount ?? cartTotal))}
+        {(preview?.cart ?? pricedCart)?.discount_amount ? amount('Скидка', '−' + money((preview?.cart ?? pricedCart)!.discount_amount)) : null}
         {stars > 0 ? amount('Списано бонусов', '−' + money(stars * 100)) : null}
         {delivery && fee != null ? <Pressable accessibilityRole="button" onPress={() => onChooseFulfillment('delivery')} disabled={busy}>
           {amount('Доставка', fee === 0 ? 'Бесплатно' : money(fee))}
         </Pressable> : null}
-        {amount('К оплате', money(total), true)}
+        {amount(preliminary && !preview ? 'Предварительная сумма' : 'К оплате', money(total), true)}
       </View>
+      {busy ? <BasketLoader label="Проверяем и оформляем заказ…" color={color} dark={dark} compact /> : null}
       <Action label={busy ? 'Оформляем…' : 'Оформить заказ'} color={color} disabled={cannotSubmit} showCheck={!busy}
         onPress={() => {if (options) void basket.submit(options, total);}} />
       <Text style={[styles.consent, {color: theme.secondary}]}>

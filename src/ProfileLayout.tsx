@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {BasketLoader} from './BasketLoader';
 
 export type AccountTheme = {color: string; dark: boolean};
 type Styles = ReturnType<typeof profileStyles>;
@@ -52,14 +53,15 @@ export function ProfileLink({label, onPress, styles, destructive = false, disabl
   );
 }
 
-export function ProfileLoadState({loading, error, refresh, styles}: {
-  loading: boolean; error?: unknown; refresh: () => Promise<void>; styles: Styles;
+export function ProfileLoadState({loading, error, refresh, styles, data, label}: {
+  loading: boolean; error?: unknown; refresh: () => Promise<void>; styles: Styles; data?: unknown; label?: string;
 }) {
-  if (loading) return <Text accessibilityLiveRegion="polite" style={styles.muted}>Загружаем…</Text>;
+  if (loading) return <BasketLoader label={data === undefined ? label ?? 'Загружаем данные…' : 'Обновляем…'}
+    color={styles.accent.color} labelColor={styles.muted.color} compact={data !== undefined} />;
   if (!error) return null;
   return (
     <View>
-      <Text accessibilityLiveRegion="polite" style={styles.error}>Не удалось загрузить данные.</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.error}>{data === undefined ? 'Не удалось загрузить данные.' : 'Показаны прежние данные. Обновить их не удалось.'}</Text>
       <ProfileLink label="Повторить" onPress={() => void refresh()} styles={styles} />
     </View>
   );

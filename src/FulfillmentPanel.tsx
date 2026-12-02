@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {DeliveryMap} from './DeliveryMap';
+import {BasketLoader} from './BasketLoader';
 import {AddressDetails, AddressField, type AddressDetailsValues} from './DeliveryAddressFields';
 import type {useFulfillment} from './useFulfillment';
 import {money, type Branch} from './storefront';
@@ -52,16 +53,17 @@ const methodLabels = {
   pickup: 'Самовывоз',
 } as const;
 
-function DeliveryQuoteCaption({quote, hint, suggestionError, color, onRetry, styles}: {
+function DeliveryQuoteCaption({quote, hint, suggestionError, color, calculating, onRetry, styles}: {
   quote: DeliveryQuote | null;
   hint: string | null;
   suggestionError?: string;
+  calculating: boolean;
   color: string;
   onRetry?: () => void;
   styles: ReturnType<typeof createStyles>;
 }) {
   const pricedQuote = !hint && quote?.price != null && (quote.status === 'ok' || quote.status === 'below_minimum') ? quote : null;
-  if (!hint && !pricedQuote && !suggestionError) return null;
+  if (!hint && !pricedQuote && !suggestionError && !calculating) return null;
   return (
     <View accessibilityLiveRegion="polite" style={styles.quoteCaption}>
       {pricedQuote ? <>
@@ -70,7 +72,8 @@ function DeliveryQuoteCaption({quote, hint, suggestionError, color, onRetry, sty
         {pricedQuote.status === 'below_minimum' && pricedQuote.min_order != null ?
           <Text style={styles.captionText}>Минимальная сумма — {money(pricedQuote.min_order)}</Text> : null}
       </> : null}
-      {hint ? <Text style={styles.captionText}>{hint}</Text> : null}
+      {calculating ? <BasketLoader label="Проверяем условия доставки…" color={color} labelColor={styles.captionText.color}
+        compact /> : hint ? <Text style={styles.captionText}>{hint}</Text> : null}
       {suggestionError && !hint ? <Text style={styles.captionText}>{suggestionError}</Text> : null}
       {onRetry ? <Pressable accessibilityRole="button" onPress={onRetry} style={styles.captionRetry}>
         <Text style={[styles.captionText, {color, textDecorationLine: 'underline'}]}>Повторить</Text>
@@ -114,6 +117,8 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
   const [city, setCity] = useState('');
   const [house, setHouse] = useState('');
   const [editor, setEditor] = useState<{id: string | null; previous: Address | null} | null>(null);
+  const editorOpen = useRef(!!editor);
+  editorOpen.current = !!editor;
   const [loadingAddresses, setLoadingAddresses] = useState(true);
   const [addressReload, setAddressReload] = useState(0);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -152,8 +157,8 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
     setLoadingAddresses(true);
     void loadSaved().then(preferred => {
       if (!current) return;
-      if (preferred) selectAddress(preferred);
-      else if (preferred === null) setQuery('');
+      if (!editorOpen.current && preferred) selectAddress(preferred);
+      else if (!editorOpen.current && preferred === null) setQuery('');
       setLoadingAddresses(false);
     });
     return () => {current = false;};
@@ -178,6 +183,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
         ? 'У этого адреса нет точки на карте. Уточните адрес.'
         : deliveryHint}
       suggestionError={editor ? suggestionError : undefined}
+      calculating={(locating || busy) && !error}
       color={color}
       onRetry={error && !busy ? () => void refresh() : undefined}
       styles={styles}
@@ -256,6 +262,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
               initialPoint={branchPoint}
               onSelect={delivery && editor ? (point) => void selectPoint(point.latitude, point.longitude) : undefined}
               color={color}
+              dark={dark}
               compact={keyboardOpen && delivery}
               caption={mapCaption}
               onZoomChange={delivery && editor ? setMapZoom : undefined}
@@ -347,15 +354,15 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                   <>
                     <View style={styles.bookHeading}>
                       <Text accessibilityRole="header" style={styles.sectionTitle}>Мои адреса</Text>
-                      <Pressable accessibilityRole="button" accessibilityLabel="Новый адрес" disabled={loadingAddresses}
-                        onPress={() => editAddress(null)} style={[styles.newAddress, loadingAddresses && styles.disabled]}>
+                      <Pressable accessibilityRole="button" accessibilityLabel="Новый адрес" disabled={confirming || savingAddress}
+                        onPress={() => editAddress(null)} style={[styles.newAddress, (confirming || savingAddress) && styles.disabled]}>
                         <Image source={require('./icons/storefront/address-plus.png')} style={[styles.bookIcon, {tintColor: color}]} />
                         <Text style={[styles.actionText, {color}]}>Новый адрес</Text>
                       </Pressable>
                     </View>
-                    {loadingAddresses ? (
-                      <Text accessibilityLiveRegion="polite" style={styles.hint}>Загружаем адреса…</Text>
-                    ) : savedAddresses.length ? (
+                    {loadingAddresses ? <BasketLoader label="Загружаем адреса…" color={color} dark={dark}
+                      compact={savedAddresses.length > 0} /> : null}
+                    {savedAddresses.length ? (
                       <View accessibilityRole="radiogroup">
                         {savedAddresses.map(item => {
                           const checked = item.id === address?.id;
@@ -377,7 +384,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                           );
                         })}
                       </View>
-                    ) : !addressBookError ? <Text style={styles.hint}>У вас пока нет сохранённых адресов.</Text> : null}
+                    ) : !loadingAddresses && !addressBookError ? <Text style={styles.hint}>У вас пока нет сохранённых адресов.</Text> : null}
                     {addressBookError ? (
                       <Pressable accessibilityRole="button" onPress={() => setAddressReload(value => value + 1)} style={styles.action}>
                         <Text style={styles.warning}>{addressBookError}</Text>
@@ -451,6 +458,8 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                 ) : null}
               </ScrollView>
               {delivery || previewBranch ? <View style={styles.footer}>
+                {confirming || savingAddress ? <BasketLoader label={savingAddress ? 'Сохраняем адрес…' : 'Проверяем условия…'}
+                  color={color} dark={dark} compact /> : null}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityState={{disabled: finishDisabled, busy: confirming || savingAddress}}
@@ -459,7 +468,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                   onPress={() => void submit()}
                 >
                   <Text style={[styles.actionText, styles.onAccent]}>
-                    {savingAddress ? 'Сохраняем адрес…' : confirming ? 'Проверяем условия…' : delivery ? editor ? 'Сохранить адрес' : 'Доставить сюда' : 'Подтвердить'}
+                    {delivery ? editor ? 'Сохранить адрес' : 'Доставить сюда' : 'Подтвердить'}
                   </Text>
                 </Pressable>
               </View> : null}

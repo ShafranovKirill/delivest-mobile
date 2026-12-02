@@ -2,7 +2,7 @@ import React from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View} from 'react-native';
 import type {BranchNotice} from './orderTime';
 import {formatDeliveryAddress, type FulfillmentChoice} from './fulfillment';
-import type {Order} from './stageFiveOrders';
+import {guestOrderStatus, guestOrderTiming, guestPaymentStatus, type Order} from './stageFiveOrders';
 import {money, type Branch} from './storefront';
 
 type Theme = {color: string; dark: boolean};
@@ -20,15 +20,6 @@ const orderArtwork: Record<string, number> = {
   delivering: require('./icons/storefront/delivering.png'),
   completed: require('./icons/storefront/completed.png'),
   cancelled: require('./icons/storefront/cancelled.png'),
-};
-const orderLabels: Record<string, string> = {
-  created: 'На проверке',
-  accepted: 'Принят',
-  preparing: 'Готовится',
-  ready: 'Готов',
-  delivering: 'В пути',
-  completed: 'Завершён',
-  cancelled: 'Отменён',
 };
 const orderRank: Record<string, number> = {
   created: 0, accepted: 1, preparing: 2, ready: 3, delivering: 4, completed: 5, cancelled: 5,
@@ -93,11 +84,9 @@ export function FulfillmentNotice({choice, branch, theme, onPress}: {
   );
 }
 
-function clock(value: string) {
-  return new Date(value).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
-}
-
-export function ActiveOrderCards({orders, theme, onOpen}: {orders: Order[]; theme: Theme; onOpen: (id: string) => void}) {
+export function ActiveOrderCards({orders, branches, theme, onOpen}: {
+  orders: Order[]; branches: Branch[]; theme: Theme; onOpen: (id: string) => void;
+}) {
   const {width} = useWindowDimensions();
   const palette = colors(theme);
   const multiple = orders.length > 1;
@@ -109,7 +98,9 @@ export function ActiveOrderCards({orders, theme, onOpen}: {orders: Order[]; them
       <ScrollView horizontal scrollEnabled={multiple} showsHorizontalScrollIndicator={false}
         snapToInterval={multiple ? cardWidth + 12 : undefined} contentContainerStyle={styles.orderRow}>
         {orders.map(order => {
-          const status = order.awaiting_payment ? 'Ожидает оплаты' : orderLabels[order.status] ?? order.status;
+          const status = guestOrderStatus(order.status);
+          const branch = branches.find(branch => branch.id === order.branch_id);
+          const timing = guestOrderTiming(order, branch?.branch_info?.timezone);
           const artwork = orderArtwork[order.awaiting_payment ? 'awaiting-payment' : order.status] ?? orderArtwork.created;
           const steps = [0, 1, 2, order.fulfillment_type === 'delivery' ? 4 : 3];
           return (
@@ -126,14 +117,13 @@ export function ActiveOrderCards({orders, theme, onOpen}: {orders: Order[]; them
                   Заказ №{order.short_number ?? order.number ?? order.id} · {fulfillmentLabels[order.fulfillment_type]}
                 </Text>
                 <Text style={[styles.orderTitle, {color: palette.text}]}>{status}</Text>
+                <Text style={[styles.orderMeta, {color: palette.muted}]}>{guestPaymentStatus(order)}</Text>
                 <View style={styles.steps}>
                   {steps.map(step => <View key={step} style={[styles.step, {
                     backgroundColor: step <= (orderRank[order.status] ?? 0) ? palette.accent : palette.muted + '33',
                   }]} />)}
                 </View>
-                {order.cook_by ? <Text style={[styles.orderMeta, {color: palette.muted}]}>К {clock(order.cook_by)}</Text> : null}
-                {order.fulfillment_type === 'delivery' && order.promised_delivery_at ?
-                  <Text style={[styles.orderMeta, {color: palette.accent}]}>Вручение до {clock(order.promised_delivery_at)}</Text> : null}
+                {timing ? <Text style={[styles.orderMeta, {color: palette.muted}]}>{timing}</Text> : null}
                 <Text style={[styles.address, {color: palette.text}]}>{money(order.total_amount)}</Text>
               </View>
             </Pressable>

@@ -10,7 +10,7 @@ import type {Address, DeliveryQuote, FulfillmentCart, FulfillmentChoice, Mode} f
 import {branchNotice, orderTimes} from './orderTime';
 import type {Branch, StorefrontSnapshot} from './storefront';
 
-type Options = {addressMap?: boolean | null; branchRevision?: string; addressSelectionKey?: string};
+type Options = {addressMap?: boolean | null; branchRevision?: string; addressSelectionKey?: string; writePrivate?: typeof device.write};
 type CustomerMode = Exclude<Mode, 'dine_in'>;
 
 function customerMethods(branch: Branch | null | undefined): CustomerMode[] {
@@ -72,6 +72,7 @@ export function useFulfillment(
   const methods = useMemo(() => customerMethods(currentBranch), [currentBranch]);
   const settings = deliverySettings(currentBranch, latestDetails?.addressMap ?? options.addressMap);
   const addressSelectionKey = options.addressSelectionKey;
+  const writePrivate = options.writePrivate ?? device.write;
   const choiceScope = addressSelectionKey ? addressSelectionKey + '/fulfillment/' : '';
   const choiceKey = branchId ? choiceScope + encodeURIComponent(branchId) : null;
   const savedChoice = choiceKey ? choices[choiceKey] : undefined;
@@ -354,8 +355,8 @@ export function useFulfillment(
       const targetKey = choiceScope + encodeURIComponent(targetId);
       if (addressSelectionKey) {
         await Promise.all([
-          device.write(targetKey, encodeFulfillmentChoice(choice)),
-          value?.id ? device.write(addressSelectionKey, value.id) : Promise.resolve(),
+          writePrivate(targetKey, encodeFulfillmentChoice(choice)),
+          value?.id ? writePrivate(addressSelectionKey, value.id) : Promise.resolve(),
         ]).catch(() => undefined);
         if (!active()) return false;
       }
@@ -373,7 +374,7 @@ export function useFulfillment(
       confirmationPending.current = false;
       setConfirming(false);
     }
-  }, [addressSelectionKey, api, branchId, candidateAddress, choiceScope, mode, onBranchChange, options.addressMap, settings.requiresCoordinates]);
+  }, [addressSelectionKey, api, branchId, candidateAddress, choiceScope, mode, onBranchChange, options.addressMap, settings.requiresCoordinates, writePrivate]);
 
   return {
     mode, query, address, suggestions, suggestionError, savedAddresses, quote, schedule,

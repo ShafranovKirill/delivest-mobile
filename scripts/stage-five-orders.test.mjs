@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activeOrders, cancelOrder, orderAddressLines, orderHistory, orderPayment, paymentAction, paymentUrl, readOrder, subscribeToOrders} from '../src/stageFiveOrders.ts';
+import {
+  activeOrders, cancelOrder, guestOrderStatus, guestOrderTiming, guestPaymentStatus, orderAddressLines, orderHistory,
+  orderPayment, paymentAction, paymentUrl, readOrder, subscribeToOrders, terminalOrder,
+} from '../src/stageFiveOrders.ts';
 
 test('loads unfinished orders across branches and follows cursor beyond recent hours', async () => {
   const requests = [];
@@ -63,12 +66,12 @@ test('socket join and canonical refresh ignore duplicate events for the same ord
   }
   const ready = [];
   const requests = [];
-  let refreshes = 0;
+  const refreshes = [];
   globalThis.WebSocket = FakeSocket;
   const close = subscribeToOrders({
     api: async ({path}) => { requests.push(path); return {data: {token: 'token+plus'}}; },
     apiUrl: 'https://api.example.test', onReady: value => ready.push(value),
-    onUpdate: () => { refreshes++; }, tokenDenied: () => false,
+    onUpdate: id => refreshes.push(id), tokenDenied: () => false,
   });
   try {
     await new Promise(resolve => setImmediate(resolve));
@@ -82,7 +85,7 @@ test('socket join and canonical refresh ignore duplicate events for the same ord
     connection.deliver(event('first'));
     connection.deliver(event('different'));
     connection.deliver(event('first'));
-    assert.equal(refreshes, 3);
+    assert.deepEqual(refreshes, [undefined, 'first', 'different']);
   } finally {
     close();
     globalThis.WebSocket = OriginalSocket;
@@ -125,4 +128,23 @@ test('cancellation and history use the scoped order path and preserve the return
     {path: '/client/orders/center%2F1/cancel', method: 'POST'},
     {path: '/client/orders?limit=6&cursor=page%2B2'},
   ]);
+});
+
+test('guest timing distinguishes an ASAP estimate from a confirmed time in the branch timezone', () => {
+  const pickup = {fulfillment_type: 'pickup', estimated_ready_at: '2026-12-03T22:21:00Z'};
+  assert.match(guestOrderTiming(pickup, 'Europe/Moscow'), /^Ориентировочное время · 4 дек.*01:21$/);
+  assert.match(guestOrderTiming({...pickup, cook_by: '2026-12-03T22:30:00Z'}, 'Europe/Moscow'), /^Получение к 4 дек.*01:30$/);
+  const delivery = {...pickup, fulfillment_type: 'delivery', promised_delivery_at: '2026-12-03T23:10:00Z'};
+  assert.match(guestOrderTiming(delivery, 'Europe/Moscow'), /^Доставка до 4 дек.*02:10$/);
+});
+
+test('the created order state is independent of payment and only final states stop fallback polling', () => {
+  assert.equal(guestOrderStatus('created'), 'На проверке');
+  const pending = {status: 'created', payment_method: 'online', awaiting_payment: true};
+  assert.equal(guestPaymentStatus(pending), 'Ожидает онлайн-оплаты');
+  assert.equal(guestPaymentStatus({...pending, awaiting_payment: false}), 'Оплата подтверждена');
+  assert.equal(terminalOrder(pending.status), false);
+  assert.equal(terminalOrder('ready'), false);
+  assert.equal(terminalOrder('cancelled'), true);
+  assert.equal(terminalOrder('completed'), true);
 });
