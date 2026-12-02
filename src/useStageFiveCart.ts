@@ -27,7 +27,14 @@ type Options = {
 };
 
 type PaymentConfig = {methods: Payment[]; allowSaved: boolean; saved: SavedMethod[]; loyalty: {enabled: boolean; balance: number}};
-type CheckoutOptions = {payment: Payment; spendStars: boolean; cashGiven: number | null; savedMethod: string | null; saveMethod: boolean};
+export type CheckoutOptions = {
+  payment: Payment;
+  spendStars: boolean;
+  savedMethod: string | null;
+  saveMethod: boolean;
+  time: string | null;
+  comment: string;
+};
 type Preview = {cart: Cart; total: number; delivery: number; stars: number; changes: string[]; body: CheckoutBody; fingerprint: string};
 
 const defaults: PaymentConfig = {methods: [], allowSaved: false, saved: [], loyalty: {enabled: false, balance: 0}};
@@ -73,6 +80,12 @@ export async function clearStageFiveDrafts(config: DiagnosticsConfig, owner: str
 function atBranch(branch: Branch | undefined | null) {
   const info = branch?.branch_info as CartBranchInfo | undefined;
   return {...info, payment_methods: info?.payment_methods ?? ['cash', 'card_offline'] as Payment[]};
+}
+
+function selectedChoices(product: Product, selection: Selection) {
+  return (product.modifier_groups ?? []).flatMap(group => group.modifiers
+    .filter(modifier => (selection[group.id]?.[modifier.id] ?? 0) > 0)
+    .map(modifier => ({id: modifier.id, quantity: selection[group.id]![modifier.id]!, name: modifier.name})));
 }
 
 function readValue<T>(raw: string | null, fallback: T): T {
@@ -236,9 +249,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
 
   const addProduct = useCallback((product: Product, selection: Selection, quantity = 1, stars = false) => {
     if ((!stars && !selectionValid(product, selection)) || product.stopped || product.is_active === false) return Promise.resolve(false);
-    const choices = (product.modifier_groups ?? []).flatMap(group => group.modifiers
-      .filter(modifier => (selection[group.id]?.[modifier.id] ?? 0) > 0)
-      .map(modifier => ({id: modifier.id, quantity: selection[group.id]![modifier.id]!, name: modifier.name})));
+    const choices = selectedChoices(product, selection);
     const modifiers = choices.map(({id, quantity}) => ({id, quantity}));
     const id = draftIdentity(product.id, modifiers, stars);
     return mutateLine(current => {
@@ -291,20 +302,34 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     }, 'Не удалось повторить заказ.')) === true;
   }, [api, checkoutReady, loadDraft, pending, persist, run, scopedBranch, sync]);
 
-  const updateCart = useCallback(async (suffix: string, method: 'PUT' | 'POST' | 'DELETE', body?: unknown) => {
+  const updateCart = useCallback(async (
+    suffix: string | ((cart: Cart) => string), method: 'PUT' | 'POST' | 'DELETE', body?: unknown,
+    failure = 'Не удалось применить изменение. Проверьте условия акции и повторите.',
+  ) => {
     if (!scopedBranch || pending || !checkoutReady) return false;
     return (await run(async () => {
       const synced = await sync(await loadDraft(), true);
       if (!synced.cart || state.current.scopedBranch !== scopedBranch) return false;
-      const response = await api<{data: Cart}>({path: `/client/cart/${synced.cart.id}${suffix}`, method, body});
+      const resource = typeof suffix === 'string' ? suffix : suffix(synced.cart);
+      const response = await api<{data: Cart}>({path: `/client/cart/${encodeURIComponent(synced.cart.id)}${resource}`, method, body});
       await persist(scopedBranch, {
         cart: response.data, lines: response.data.items.filter(item => !item.gift).map(serverLine),
         targets: [], notices: changesToCart(synced.cart, response.data), repeatNotices: synced.repeatNotices,
       });
       setPreview(null);
       return true;
-    }, 'Не удалось применить изменение. Проверьте условия акции и повторите.')) === true;
+    }, failure)) === true;
   }, [api, checkoutReady, loadDraft, pending, persist, run, scopedBranch, sync]);
+
+  const editProduct = useCallback((line: DraftLine, product: Product, selection: Selection) => {
+    if (line.productId !== product.id || !selectionValid(product, selection)) return Promise.resolve(false);
+    const modifiers = selectedChoices(product, selection).map(({id, quantity}) => ({id, quantity}));
+    return updateCart(cart => {
+      const current = cart.items.find(item => !item.gift && serverLine(item).id === line.id);
+      if (!current) throw new Error('Позиция уже изменилась. Откройте её из корзины ещё раз.');
+      return `/items/${encodeURIComponent(current.key)}`;
+    }, 'PUT', {modifiers}, 'Не удалось изменить комплектацию товара.');
+  }, [updateCart]);
 
   const refreshPayment = useCallback(async () => {
     if (!branchId) return defaults;
@@ -335,7 +360,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
 
   const prepareSnapshot = useCallback(async (options: CheckoutOptions, initial: CartDraft): Promise<Preview> => {
     if (!branchId || !fulfillment.confirmed || fulfillment.confirmed.branchId !== branchId)
-      throw new Error('Выберите способ получения и время.');
+      throw new Error('Выберите способ получения.');
     const chosen = fulfillment.confirmed;
     const response = await api<StorefrontSnapshot>({path: `/client/storefront/v1/bootstrap?branch_id=${encodeURIComponent(branchId)}`});
     const selected = response.selected_branch;
@@ -348,23 +373,26 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     if (cart.items.some(item => item.unavailable || item.stopped)) throw new Error('Удалите недоступные позиции из корзины.');
     if (cart.promotions?.some(promo => promo.gift_choice?.available && promo.gift_choice.selected.length < promo.gift_choice.required))
       throw new Error('Выберите подарки для действующей акции.');
-    const quote = chosen.mode === 'delivery' && chosen.address
-      ? await getQuote(api, branchId, chosen.address, cart.total_amount, settings.requiresCoordinates) : null;
+    const address = chosen.mode === 'delivery' ? chosen.address : null;
+    if (chosen.mode === 'delivery' && (!address?.street?.trim() || (settings.showCity && !address.city?.trim()))) {
+      throw new Error('Уточните адрес доставки.');
+    }
+    const quote = address ? await getQuote(api, branchId, address, cart.total_amount, settings.requiresCoordinates) : null;
     if (chosen.mode === 'delivery' && quote?.status !== 'ok') throw new Error('Доставка недоступна для выбранного адреса или суммы.');
     const availability = orderTimes(selected.branch_info, chosen.mode, quote?.minutes ?? null, new Date(), cart.prep_minutes);
-    if (!availability.isAvailable(chosen.time)) throw new Error('Выбранное время больше недоступно. Укажите другое в настройках получения.');
+    if (!availability.isAvailable(options.time)) throw new Error(availability.paused
+      ? 'Приём заказов временно приостановлен.'
+      : 'Это время недоступно. Выберите другое при оформлении.');
     const loyalty = options.spendStars
       ? (await api<{data: PaymentConfig['loyalty']}>({path: `/client/loyalty?branch_id=${encodeURIComponent(branchId)}`})).data
       : defaults.loyalty;
     const stars = maxSpend(cart, atBranch(selected), loyalty);
     const delivery = quote?.price ?? 0;
     const total = cart.total_amount - stars * 100 + delivery;
-    if (options.payment === 'cash' && options.cashGiven != null && options.cashGiven < total)
-      throw new Error('Сумма для сдачи меньше суммы заказа.');
     const body: CheckoutBody = {
       branch_id: branchId, cart_id: cart.id, cart_revision: cart.revision, expected_total: cart.total_amount - stars * 100,
-      fulfillment_type: chosen.mode, cook_by: chosen.time, payment_method: options.payment,
-      address: checkoutAddress(chosen.address), cash_given: options.payment === 'cash' ? options.cashGiven : null,
+      fulfillment_type: chosen.mode, cook_by: options.time, payment_method: options.payment,
+      address: checkoutAddress(address), cash_given: null, comment: options.comment.trim() || null,
       spend_points: stars || null,
     };
     if (options.payment === 'online') {
@@ -389,16 +417,6 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     if (quote && chosen.quote && quote.price !== chosen.quote.price) changes.push('Изменилась стоимость доставки');
     return {cart, total, delivery, stars, body, changes, fingerprint: JSON.stringify({body, delivery, total})};
   }, [api, branchId, fulfillment.confirmed, sync]);
-
-  const prepare = useCallback(async (options: CheckoutOptions) => {
-    if (!scopedBranch || pending || !checkoutReady) return false;
-    return (await run(async () => {
-      const next = await prepareSnapshot(options, await loadDraft());
-      if (state.current.scopedBranch !== scopedBranch || !state.current.mounted) return false;
-      setPreview(next);
-      return true;
-    }, 'Не удалось проверить условия заказа.')) === true;
-  }, [checkoutReady, loadDraft, pending, prepareSnapshot, run, scopedBranch]);
 
   const replay = useCallback(async (saved: CheckoutPending, firstAttempt = false) => {
     if (!validPending(saved, owner) || state.current.pendingKey !== pendingKey || !state.current.mounted) return false;
@@ -447,14 +465,14 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     }, 'Не удалось восстановить заказ. Повторите ещё раз.')) === true;
   }, [checkoutReady, pendingKey, replay, run]);
 
-  const submit = useCallback(async (options: CheckoutOptions) => {
-    if (!preview || !checkoutReady || pending || !scopedBranch) return false;
+  const submit = useCallback(async (options: CheckoutOptions, displayedTotal: number) => {
+    if (!checkoutReady || pending || !scopedBranch) return false;
     return (await run(async () => {
       const existing = readValue<CheckoutPending | null>(await device.read(pendingKey), null);
       if (existing) return replay(existing);
       const next = await prepareSnapshot(options, await loadDraft());
       if (state.current.scopedBranch !== scopedBranch || !state.current.mounted) return false;
-      if (next.fingerprint !== preview.fingerprint) {
+      if (preview ? next.fingerprint !== preview.fingerprint : next.total !== displayedTotal || next.changes.length > 0) {
         setPreview({...next, changes: [...next.changes, 'Итог обновился. Проверьте изменения и подтвердите заказ.']});
         return false;
       }
@@ -490,12 +508,14 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     }
   }, [owner, pendingKey]);
 
+  const clearPreview = useCallback(() => setPreview(null), []);
+
   return {
-    addProduct, setQuantity, repeatOrder, refresh, draft, pending, preview, busy, error, paymentConfig,
+    addProduct, editProduct, setQuantity, repeatOrder, refresh, draft, pending, preview, busy, error, paymentConfig,
     quantity: draft.lines.reduce((sum, line) => sum + line.quantity, 0),
     maxStars: draft.cart ? maxSpend(draft.cart, atBranch(branch), paymentConfig.loyalty) : 0,
     ready: checkoutReady && (!scopedBranch || stored?.key === scopedBranch),
-    refreshPayment, prepare, submit, retry, acknowledgeReceipt, clearPreview: () => setPreview(null),
+    refreshPayment, submit, retry, acknowledgeReceipt, clearPreview,
     applyPromo: (code: string) => updateCart('/promo_code', 'POST', {code: code.trim()}),
     removePromo: () => updateCart('/promo_code', 'DELETE'),
     chooseGifts: (promotionId: string, productIds: string[]) =>

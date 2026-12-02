@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  changeDraft, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, reconcileLine,
+  cartQuantityLabel, changeDraft, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, reconcileLine,
   recoverCheckout, repeatOrderNotices, resolveCartAddition, serverLine, validPending,
 } from '../src/stageFiveCart.ts';
 
@@ -12,6 +12,11 @@ const item = {
 };
 const cart = {id: 'cart', revision: 'r1', branch_id: 'branch', items: [item],
   total_amount: 120000, subtotal_amount: 120000, discount_amount: 0};
+
+test('cart and checkout share the Russian count label without Intl.PluralRules', () => {
+  assert.deepEqual([0, 1, 4, 11, 12, 21, 24].map(cartQuantityLabel),
+    ['0 товаров', '1 товар', '4 товара', '11 товаров', '12 товаров', '21 товар', '24 товара']);
+});
 
 test('restored draft differentiates modifiers, sizes and loyalty goods', () => {
   const size = {...serverLine(item), quantity: 1};

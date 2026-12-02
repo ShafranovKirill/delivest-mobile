@@ -1,10 +1,15 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import type {Branch} from './storefront';
+import type {Branch, Category, Product} from './storefront';
 import {mediaUrl, money} from './storefront';
+import {getQuote} from './fulfillment';
 import type {useFulfillment} from './useFulfillment';
 import type {useStageFiveCart} from './useStageFiveCart';
-import type {Cart, Payment} from './stageFiveCart';
+import {cartQuantityLabel, type Cart, type DraftLine} from './stageFiveCart';
+import type {ApiRequest} from './diagnosticsApi';
+import {CheckoutForm, CheckoutSheet} from './CheckoutForm';
+import {getRunningPromotions} from './profile';
+import {useProfileResource} from './ProfileLayout';
 
 type Props = {
   basket: ReturnType<typeof useStageFiveCart>;
@@ -12,54 +17,71 @@ type Props = {
   fulfillment: ReturnType<typeof useFulfillment>;
   color: string;
   dark: boolean;
-  onChooseFulfillment: () => void;
+  api: ApiRequest;
+  checkoutOpen: boolean;
+  onCheckout: () => void;
+  canEditLine: (line: DraftLine) => boolean;
+  onEditLine: (line: DraftLine) => void;
+  onChooseFulfillment: (mode?: 'pickup' | 'delivery') => void;
+  onOrderInteraction: () => void;
   promoTarget: {code: string} | null;
   apiUrl: string;
   onContinueShopping: () => void;
+  categories: Category[];
+  onOpenRecommendation: (product: Product) => void;
+  onAddRecommendation: (product: Product) => void;
 };
 
-const names: Record<Payment, string> = {
-  cash: 'Наличными', card_offline: 'Картой при получении', online: 'Онлайн',
-};
-const receiving = {delivery: 'Доставка', pickup: 'Самовывоз', dine_in: 'В кафе'};
-
-function cashAmount(raw: string): number | null {
-  const clean = raw.trim().replace(',', '.');
-  if (!clean || !/^\d{1,7}(\.\d{1,2})?$/.test(clean)) return null;
-  const amount = Math.round(Number(clean) * 100);
-  return amount > 0 ? amount : null;
-}
-
-export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, onChooseFulfillment, promoTarget, apiUrl, onContinueShopping}: Props) {
-  const [checkoutStep, setCheckoutStep] = useState(false);
-  const [payment, setPayment] = useState<Payment | null>(null);
+export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dark, onChooseFulfillment,
+  onOrderInteraction, checkoutOpen, onCheckout, canEditLine, onEditLine, promoTarget, apiUrl, onContinueShopping,
+  categories, onOpenRecommendation, onAddRecommendation}: Props) {
+  const [checkoutStarted, setCheckoutStarted] = useState(false);
   const [promo, setPromo] = useState(promoTarget?.code ?? '');
+  const [promoOpen, setPromoOpen] = useState(false);
+  const [promoError, setPromoError] = useState('');
   useEffect(() => {
     if (promoTarget) setPromo(promoTarget.code);
   }, [promoTarget]);
-  const [cash, setCash] = useState('');
-  const [spendStars, setSpendStars] = useState(false);
-  const [savedMethod, setSavedMethod] = useState<string | null>(null);
-  const [saveMethod, setSaveMethod] = useState(false);
   const [gifts, setGifts] = useState<Record<string, string[]>>({});
-  const {draft, pending, preview, busy, error, paymentConfig} = basket;
-  const notices = [...new Set([...(draft.repeatNotices ?? []), ...(preview?.changes ?? draft.notices ?? [])])];
+  const {draft, pending, busy, error} = basket;
+  const showingCheckout = checkoutOpen && !pending;
+  const notices = [...new Set([...(draft.repeatNotices ?? []), ...(draft.notices ?? [])])];
   const theme = dark
     ? {text: '#FAF6F5', muted: '#C6B9B8', surface: '#292224', border: '#6A585B'}
     : {text: '#262022', muted: '#6D6061', surface: '#FBF5F5', border: '#DED0D1'};
-  const selected = fulfillment.confirmed?.branchId === branch?.id ? fulfillment.confirmed : null;
-  const validPayment = payment != null && paymentConfig.methods.includes(payment);
-  const pickedPayment = validPayment ? payment : paymentConfig.methods[0];
-  const options = pickedPayment ? {
-    payment: pickedPayment, spendStars, cashGiven: pickedPayment === 'cash' ? cashAmount(cash) : null,
-    savedMethod: pickedPayment === 'online' && paymentConfig.allowSaved ? savedMethod : null,
-    saveMethod: pickedPayment === 'online' && paymentConfig.allowSaved && saveMethod,
-  } : null;
-  const invalidCash = pickedPayment === 'cash' && cash.trim() !== '' && cashAmount(cash) == null;
+  const divider = dark ? '#4B4B50' : '#E5E7EB';
+  const neutralSurface = dark ? '#303036' : '#F3F4F6';
+  const sheetBackground = dark ? '#211B1D' : '#FFFFFF';
+  const quantityBackground = dark ? '#3A3032' : '#F3F4F6';
   const stopped = draft.cart?.items.some(item => !item.gift && (item.stopped || item.unavailable)) ?? false;
+  const giftItems = (draft.cart?.items ?? []).filter(item => item.gift);
+  const inCart = new Set(draft.lines.map(line => line.productId));
+  const sideCategories = categories.filter(category => /напит|закуск|десерт|соус|добав/i.test(category.name));
+  const availableByCategory = [...new Set([...sideCategories, ...categories])].map(category => (
+    category.products.filter(product => !product.stopped && product.is_active !== false && !inCart.has(product.id))
+  ));
+  const recommendationCandidates = [...availableByCategory.flatMap(products => products.slice(0, 1)), ...availableByCategory.flat()];
+  const recommendations = [...new Map(recommendationCandidates.map(product => [product.id, product])).values()].slice(0, 4);
   const serverItems = new Map((draft.cart?.items ?? []).filter(item => !item.gift).map(item => [
     `${item.product_id}|${item.stars ? 'stars' : 'regular'}|${(item.modifiers ?? []).filter(modifier => modifier.id).map(modifier => `${modifier.id}:${modifier.quantity}`).sort().join(',')}`, item,
   ]));
+  const cartTotal = draft.cart?.total_amount ?? draft.lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
+  const choice = fulfillment.confirmed;
+  const quoteAddress = !pending && !showingCheckout && draft.lines.length > 0 && choice?.mode === 'delivery' ? choice.address : null;
+  const quoteBranch = choice?.branchId;
+  const {requiresCoordinates} = fulfillment;
+  const loadDelivery = useCallback(async () => {
+    if (!quoteAddress || !quoteBranch) return null;
+    const quote = await getQuote(api, quoteBranch, quoteAddress, cartTotal, requiresCoordinates);
+    return {address: quoteAddress, branchId: quoteBranch, subtotal: cartTotal, quote};
+  }, [api, quoteBranch, quoteAddress, cartTotal, requiresCoordinates]);
+  const {data: delivery} = useProfileResource(loadDelivery);
+  const quote = delivery && delivery.address === quoteAddress && delivery.branchId === quoteBranch && delivery.subtotal === cartTotal
+    ? delivery.quote : null;
+  const deliveryFee = quote?.status === 'ok' || quote?.status === 'below_minimum' ? quote.price : null;
+  const checkoutTotal = money(cartTotal + (deliveryFee ?? 0));
+  const deliveryLabel = choice?.mode === 'pickup' ? 'Бесплатно' : deliveryFee != null ? money(deliveryFee)
+    : quoteAddress ? 'Уточним при оформлении' : 'После выбора адреса';
 
   useEffect(() => {
     void basket.refresh();
@@ -67,9 +89,9 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [branch?.id, basket.ready]);
 
-  function updateOptions(fn: () => void) {
-    basket.clearPreview();
-    fn();
+  function orderInteraction(action: () => void) {
+    action();
+    onOrderInteraction();
   }
 
   function button(label: string, press: () => void, options?: {primary?: boolean; disabled?: boolean; selected?: boolean}) {
@@ -90,12 +112,11 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
     );
   }
 
-  function totalLine(label: string, value: string, final = false) {
-    const font = final ? styles.final : styles.text;
+  function detailLine(label: string, value: string) {
     return (
       <View style={styles.between}>
-        <Text style={[font, {color: theme.text}]}>{label}</Text>
-        <Text style={[font, {color: theme.text}]}>{value}</Text>
+        <Text style={[styles.text, {color: theme.text}]}>{label}</Text>
+        <Text style={[styles.detailValue, {color: theme.text}]}>{value}</Text>
       </View>
     );
   }
@@ -105,132 +126,121 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
     return promotion.discount && promotion.discount > 0 ? `${name} · −${money(promotion.discount)}` : name;
   }
 
+  async function submitPromo(remove = false) {
+    if (busy || (!remove && !promo.trim())) return;
+    setPromoError('');
+    const success = await (remove ? basket.removePromo() : basket.applyPromo(promo));
+    if (success) {
+      if (remove) setPromo('');
+      setPromoOpen(false);
+      onOrderInteraction();
+    } else {
+      setPromoError(remove ? 'Не удалось убрать промокод.' : 'Не удалось применить промокод. Проверьте код и условия акции.');
+    }
+  }
+
+  const activePromo = draft.cart?.promo_code?.code;
+  const promoControls = (
+    <Pressable accessibilityRole="button" disabled={busy} onPress={() => {
+      setPromoError('');
+      if (activePromo) setPromo(activePromo);
+      setPromoOpen(true);
+    }} style={[styles.promoTrigger, {backgroundColor: neutralSurface}, busy && styles.disabled]}>
+      <Text style={[styles.promoLabel, {color: theme.text}]}>{activePromo ? `Промокод · ${activePromo}` : 'Ввести промокод'}</Text>
+    </Pressable>
+  );
+
   return (
-    <View style={styles.screen}>
+    <View style={[styles.screen, {backgroundColor: dark ? '#181518' : '#E5E7EB'}]}>
+    <View style={[styles.cartSheet, {backgroundColor: sheetBackground}, showingCheckout && styles.hidden]}>
     <ScrollView keyboardShouldPersistTaps="handled" style={styles.screen} contentContainerStyle={styles.content}>
-      <Text accessibilityRole="header" style={[styles.title, {color: theme.text}]}>{checkoutStep || preview ? 'Оформление заказа' : 'Корзина'}</Text>
-      {!checkoutStep && !preview && draft.lines.length > 0 ? <Text style={{color: theme.text, fontSize: 18, fontWeight: '800'}}>
-        {basket.quantity} {basket.quantity % 10 === 1 && basket.quantity % 100 !== 11 ? 'товар' :
-          basket.quantity % 10 >= 2 && basket.quantity % 10 <= 4 && (basket.quantity % 100 < 12 || basket.quantity % 100 > 14) ? 'товара' : 'товаров'} на сумму {money(draft.cart?.total_amount ?? draft.lines.reduce((sum, line) => sum + line.price * line.quantity, 0))}
-      </Text> : null}
       {pending ? (
-        <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
-          <Text style={[styles.heading, {color: theme.text}]}>Восстановление заказа</Text>
-          <Text style={{color: theme.muted}}>Вернёмся к сохранённому оформлению с теми же данными.</Text>
-          {button('Восстановить заказ', () => void basket.retry(), {primary: true, disabled: busy})}
-        </View>
+        <>
+          <Text accessibilityRole="header" style={[styles.title, {color: theme.text}]}>Оформление заказа</Text>
+          <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
+            <Text style={[styles.heading, {color: theme.text}]}>Восстановление заказа</Text>
+            <Text style={{color: theme.muted}}>Вернёмся к сохранённому оформлению с теми же данными.</Text>
+            {button('Восстановить заказ', () => void basket.retry(), {primary: true, disabled: busy})}
+          </View>
+        </>
       ) : null}
       {error ? <Text accessibilityRole="alert" style={{color: theme.text}}>{error}</Text> : null}
-      {preview ? (
-        <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
-          <Text accessibilityRole="header" style={[styles.heading, {color: theme.text}]}>Подтвердите заказ</Text>
-          <Text style={{color: theme.muted}}>
-            {selected ? receiving[selected.mode] : ''}{selected?.address ? ' · ' + selected.address.label : ''}
-            {selected?.time ? ' · ' + selected.time.slice(11, 16) : ' · Как можно скорее'}
-          </Text>
-          {notices.map((notice, index) => (
-            <Text key={index} style={{color: theme.text}}>{notice}</Text>
-          ))}
-          {preview.cart.promotions?.map(promotion => (
-            <Text key={promotion.promotion_id} style={{color: theme.text}}>{promotionLabel(promotion)}</Text>
-          ))}
-          {totalLine('Товары со скидками', money(preview.cart.total_amount))}
-          {selected?.mode === 'delivery' ? totalLine('Доставка', money(preview.delivery)) : null}
-          {preview.stars > 0 ? totalLine('Списание бонусов', '−' + money(preview.stars * 100)) : null}
-          {totalLine('К оплате', money(preview.total), true)}
-          <Text style={{color: theme.muted}}>{pickedPayment ? names[pickedPayment] : ''}</Text>
-          {button(busy ? 'Оформляем…' : 'Оформить заказ', () => {
-            if (options) void basket.submit(options);
-          }, {primary: true, disabled: busy || !!pending || !options})}
-          {button('Вернуться в корзину', () => { basket.clearPreview(); setCheckoutStep(false); }, {disabled: busy || !!pending})}
-        </View>
-      ) : pending ? null : checkoutStep ? (
+      {!pending ? (
         <>
-          {button('← В корзину', () => setCheckoutStep(false))}
-          {draft.lines.length ? <>
-            <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
-              <Text style={[styles.heading, {color: theme.text}]}>Получение</Text>
-              {selected ? <Text style={{color: theme.text}}>{receiving[selected.mode]} · {selected.address?.label ?? branch?.name}</Text> : null}
-              {button(selected ? 'Изменить получение и время' : 'Выбрать получение и время', onChooseFulfillment, {disabled: busy})}
-            </View>
-            <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
-              <Text style={[styles.heading, {color: theme.text}]}>Оплата</Text>
-              {paymentConfig.methods.length ? paymentConfig.methods.map(method => (
-                <React.Fragment key={method}>{button(names[method], () => updateOptions(() => setPayment(method)),
-                  {selected: pickedPayment === method, disabled: busy})}</React.Fragment>
-              )) : button('Обновить способы оплаты', () => { void basket.refreshPayment().catch(() => undefined); }, {disabled: busy})}
-              {pickedPayment === 'cash' ? <TextInput keyboardType="decimal-pad" maxLength={10} value={cash}
-                onChangeText={value => updateOptions(() => setCash(value))} placeholder="Подготовить сдачу с суммы"
-                placeholderTextColor={theme.muted} accessibilityLabel="Сумма для сдачи" editable={!busy}
-                style={[styles.field, {color: theme.text, borderColor: theme.border}]} /> : null}
-              {invalidCash ? <Text accessibilityRole="alert" style={{color: theme.text}}>Укажите сумму в рублях.</Text> : null}
-              {pickedPayment === 'online' && paymentConfig.allowSaved ? <>
-                {button('Новый способ оплаты', () => updateOptions(() => setSavedMethod(null)), {selected: savedMethod == null, disabled: busy})}
-                {paymentConfig.saved.map(method => <View key={method.id} style={styles.row}>
-                  {button(method.title, () => updateOptions(() => { setSavedMethod(method.id); setSaveMethod(false); }),
-                    {selected: savedMethod === method.id, disabled: busy})}
-                  {button('Удалить', () => { updateOptions(() => { if (savedMethod === method.id) setSavedMethod(null); });
-                    void basket.removeSaved(method.id); }, {disabled: busy})}
-                </View>)}
-                {!savedMethod ? button('Сохранить новый способ оплаты', () => updateOptions(() => setSaveMethod(value => !value)),
-                  {selected: saveMethod, disabled: busy}) : null}
-              </> : null}
-            </View>
-            {basket.maxStars > 0 ? button((spendStars ? '✓ ' : '') + 'Списать бонусы · ' + money(basket.maxStars * 100),
-              () => updateOptions(() => setSpendStars(value => !value)), {selected: spendStars, disabled: busy}) : null}
-            {draft.cart ? totalLine('Товары со скидками', money(draft.cart.total_amount), true) : null}
-            {button('Проверить заказ', () => { if (options) void basket.prepare(options); },
-              {primary: true, disabled: !selected || busy || invalidCash || !options || stopped})}
-          </> : null}
-        </>
-      ) : (
-        <>
-          {draft.lines.length ? draft.lines.map(line => (
-            <View key={line.id} style={[styles.itemCard, {backgroundColor: dark ? '#2D2D30' : '#F9FAFB'}]}>
-              <View style={styles.itemTop}>
-                <View style={styles.photo}>
-                  {mediaUrl(serverItems.get(line.id)?.image_url ?? line.image_url, apiUrl) ?
-                    <Image source={{uri: mediaUrl(serverItems.get(line.id)?.image_url ?? line.image_url, apiUrl)}} style={styles.photoImage} resizeMode="contain" /> :
-                    <Text accessibilityLabel="Изображение товара недоступно" style={{color: theme.muted, fontSize: 28}}>◇</Text>}
-                </View>
-                <View style={styles.itemDetails}>
-                  <View style={styles.between}>
-                    <Text style={[styles.itemName, {color: theme.text}]}>{line.name}</Text>
-                    <Pressable accessibilityRole="button" accessibilityLabel={`Убрать ${line.name}`} disabled={busy}
-                      onPress={() => void basket.setQuantity(line, 0)} style={styles.remove}><Text style={{color: theme.muted, fontSize: 20}}>×</Text></Pressable>
+          {draft.lines.length ? draft.lines.map((line, index) => {
+            const serverItem = serverItems.get(line.id);
+            const unavailable = serverItem?.stopped || serverItem?.unavailable;
+            const imageUrl = mediaUrl(serverItem?.image_url ?? line.image_url, apiUrl);
+            const matchingItem = serverItem?.quantity === line.quantity ? serverItem : undefined;
+            const total = matchingItem?.total_price ?? line.price * line.quantity;
+            const previousTotal = matchingItem?.base_total;
+            const cannotIncrease = busy || unavailable || line.quantity >= 99;
+            const editable = !unavailable && canEditLine(line);
+            return (
+              <React.Fragment key={line.id}>
+                {index > 0 && <View style={[styles.itemDivider, {backgroundColor: divider}]} />}
+                <View style={styles.itemRow}>
+                  <View style={styles.photo}>
+                    {imageUrl && <Image source={{uri: imageUrl}} style={styles.photoImage} resizeMode="contain" />}
                   </View>
-                  {line.modifierNames.length ? <Text style={{color: theme.muted, fontSize: 12}}>{line.modifierNames.map(name => `+ ${name}`).join(', ')}</Text> : null}
-                  {serverItems.get(line.id)?.stopped || serverItems.get(line.id)?.unavailable ?
-                    <Text style={styles.unavailable}>{serverItems.get(line.id)?.unavailable ? 'Недоступно' : 'Закончилось'}</Text> : null}
+                  <View style={styles.itemDetails}>
+                    <Text style={[styles.itemName, {color: theme.text}]}>{line.name}</Text>
+                    {line.modifierNames.length ? <Text style={{color: theme.muted, fontSize: 12}}>{line.modifierNames.map(name => `+ ${name}`).join(', ')}</Text> : null}
+                    {unavailable ? <Text style={styles.unavailable}>{serverItem?.unavailable ? 'Недоступно' : 'Закончилось'}</Text> : null}
+                    {editable ? (
+                      <Pressable accessibilityRole="button" accessibilityLabel={`Изменить ${line.name}`}
+                        disabled={busy} onPress={() => onEditLine(line)} hitSlop={4} style={styles.editItem}>
+                        <Text style={[styles.editLabel, {color}]}>Изменить</Text>
+                      </Pressable>
+                    ) : null}
+                    <View style={[styles.itemBottom, !editable && styles.itemBottomAtEnd]}>
+                      <View style={[styles.quantity, {backgroundColor: quantityBackground}]}>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`${unavailable || line.quantity === 1 ? 'Убрать' : 'Уменьшить'} ${line.name}`}
+                          disabled={busy} onPress={() => orderInteraction(() => void basket.setQuantity(line, unavailable ? 0 : line.quantity - 1))}
+                          style={styles.quantityButton}>
+                          <View style={[styles.quantityStroke, {backgroundColor: theme.text}]} />
+                        </Pressable>
+                        <Text style={[styles.quantityValue, {color: theme.text}]}>{line.quantity}</Text>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`Увеличить ${line.name}`} disabled={cannotIncrease}
+                          onPress={() => orderInteraction(() => void basket.setQuantity(line, line.quantity + 1))}
+                          style={[styles.quantityButton, cannotIncrease && styles.disabled]}>
+                          <View style={[styles.quantityStroke, {backgroundColor: theme.text}]} />
+                          <View style={[styles.quantityStroke, styles.quantityPlus, {backgroundColor: theme.text}]} />
+                        </Pressable>
+                      </View>
+                      <View style={styles.prices}>
+                        {previousTotal != null && previousTotal > total ?
+                          <Text style={[styles.previousPrice, {color: theme.muted}]}>{money(previousTotal)}</Text> : null}
+                        <Text style={[styles.itemPrice, {color: theme.text}]}>{line.stars ? `★ ${(serverItem?.stars_price ?? 0) * line.quantity}` : money(total)}</Text>
+                      </View>
+                    </View>
+                  </View>
                 </View>
-              </View>
-              <View style={[styles.itemBottom, {borderColor: theme.border}]}>
-                <View style={styles.row}>
-                  <Text style={[styles.itemPrice, {color: theme.text}]}>{line.stars ? `★ ${(serverItems.get(line.id)?.stars_price ?? 0) * line.quantity}` : money(serverItems.get(line.id)?.quantity === line.quantity ? serverItems.get(line.id)!.total_price : line.price * line.quantity)}</Text>
-                  {serverItems.get(line.id)?.quantity === line.quantity && (serverItems.get(line.id)?.base_total ?? 0) > (serverItems.get(line.id)?.total_price ?? 0) ?
-                    <Text style={{color: theme.muted, textDecorationLine: 'line-through'}}>{money(serverItems.get(line.id)!.base_total!)}</Text> : null}
-                </View>
-                {!serverItems.get(line.id)?.stopped && !serverItems.get(line.id)?.unavailable ? <View style={[styles.quantity, {backgroundColor: dark ? '#3A3032' : '#FFFFFF'}]}>
-                  <Pressable accessibilityRole="button" accessibilityLabel={`Уменьшить ${line.name}`} disabled={busy}
-                    onPress={() => void basket.setQuantity(line, line.quantity - 1)} style={styles.quantityButton}><Text style={{color: theme.text}}>−</Text></Pressable>
-                  <Text style={{color: theme.text, fontWeight: '700', minWidth: 24, textAlign: 'center'}}>{line.quantity}</Text>
-                  <Pressable accessibilityRole="button" accessibilityLabel={`Увеличить ${line.name}`} disabled={busy || line.quantity >= 99}
-                    onPress={() => void basket.setQuantity(line, line.quantity + 1)} style={styles.quantityButton}><Text style={{color: theme.text}}>+</Text></Pressable>
-                </View> : null}
-              </View>
-            </View>
-          )) : (
+              </React.Fragment>
+            );
+          }) : (
             <View style={styles.empty}><Text style={{fontSize: 32, color: theme.muted}}>◯</Text>
               <Text style={[styles.heading, {color: theme.text}]}>{basket.ready ? 'Корзина пока пуста' : 'Загружаем корзину…'}</Text>
               {basket.ready ? <><Text style={{color: theme.muted}}>Добавьте блюда из меню</Text>{button('Вернуться в меню', onContinueShopping, {primary: true})}</> : null}
             </View>
           )}
-          {(draft.cart?.items ?? []).filter(item => item.gift).map(item => (
-            <View key={item.key} style={[styles.itemCard, {backgroundColor: dark ? '#23352C' : '#F0FDF4'}]}>
-              <Text style={{color: theme.text, fontWeight: '600'}}>{item.name}</Text>
-              <Text style={{color: '#16803D'}}>Подарок · {item.quantity}</Text>
-            </View>
-          ))}
+          {giftItems.map((item, index) => {
+            const imageUrl = mediaUrl(item.image_url, apiUrl);
+            return (
+              <React.Fragment key={item.key}>
+                {(draft.lines.length > 0 || index > 0) && <View style={[styles.itemDivider, {backgroundColor: divider}]} />}
+                <View style={styles.itemRow}>
+                  <View style={styles.photo}>
+                    {imageUrl && <Image source={{uri: imageUrl}} style={styles.photoImage} resizeMode="contain" />}
+                  </View>
+                  <View style={styles.itemDetails}>
+                    <Text style={[styles.itemName, {color: theme.text}]}>{item.name}</Text>
+                    <Text style={{color: theme.muted}}>Подарок · {item.quantity}</Text>
+                  </View>
+                </View>
+              </React.Fragment>
+            );
+          })}
           {notices.length ? (
             <View style={[styles.card, {backgroundColor: theme.surface, borderColor: theme.border}]}>
               <Text style={[styles.heading, {color: theme.text}]}>Изменения в корзине</Text>
@@ -240,19 +250,33 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
           {error ? button('Обновить корзину', () => void basket.refresh(), {disabled: busy || !basket.ready}) : null}
           {draft.lines.length ? (
             <>
-              <View style={styles.promoSection}>
-                <View style={styles.promoRow}><TextInput
-                  accessibilityLabel="Промокод" placeholder="Промокод" placeholderTextColor={theme.muted}
-                  value={promo} onChangeText={setPromo} autoCapitalize="characters" maxLength={32}
-                  editable={!busy} style={[styles.field, styles.promoField, {color: theme.text, borderColor: theme.border}]}
-                />
-                {button('Применить', () => void basket.applyPromo(promo), {disabled: busy || !promo.trim()})}</View>
-                {draft.cart?.promo_code ? (
-                  <View style={styles.row}>
-                    <Text style={{color: theme.text}}>{draft.cart.promo_code.code}</Text>
-                    {button('Убрать промокод', () => void basket.removePromo(), {disabled: busy})}
-                  </View>
-                ) : null}
+              {recommendations.length > 0 && (
+                <View style={styles.suggestions}>
+                  <Text accessibilityRole="header" style={[styles.heading, {color: theme.text}]}>Всегда кстати</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.carousel}>
+                    {recommendations.map(product => {
+                      const image = mediaUrl(product.photo_variants?.find(variant => variant.width >= 256)?.url ?? product.photo_url, apiUrl);
+                      return (
+                        <View key={product.id} style={[styles.recommendation, {backgroundColor: neutralSurface, borderColor: divider}]}>
+                          <Pressable accessibilityRole="button" onPress={() => onOpenRecommendation(product)} style={styles.recommendationDetails}>
+                            {image && <Image source={{uri: image}} style={styles.recommendationPhoto} resizeMode="contain" />}
+                            <Text numberOfLines={2} style={[styles.recommendationName, {color: theme.text}]}>{product.name}</Text>
+                          </Pressable>
+                          <Pressable accessibilityRole="button" accessibilityLabel={`Добавить ${product.name} за ${money(product.price)}`}
+                            disabled={busy || !basket.ready} onPress={() => onAddRecommendation(product)}
+                            style={[styles.recommendationPrice, {backgroundColor: color}, (busy || !basket.ready) && styles.disabled]}>
+                            <Text style={styles.recommendationPriceText}>{money(product.price)}</Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
+              {branch?.id && <CartOffers key={branch.id} api={api} branchId={branch.id} apiUrl={apiUrl}
+                theme={{text: theme.text, muted: theme.muted, surface: neutralSurface, border: divider}} applied={draft.cart?.promotions} />}
+              {draft.cart?.promotions?.length ? <View style={styles.promoSection}>
+                <Text accessibilityRole="header" style={[styles.heading, {color: theme.text}]}>Акции в заказе</Text>
                 {draft.cart?.promotions?.map(promotion => {
                   const choice = promotion.gift_choice;
                   const selection = gifts[promotion.promotion_id] ?? choice?.selected ?? [];
@@ -272,70 +296,143 @@ export function StageFiveCartPanel({basket, branch, fulfillment, color, dark, on
                               }, {selected: selection.includes(gift.product_id), disabled: busy})}
                             </React.Fragment>
                           ))}
-                          {button('Подтвердить подарки', () => void basket.chooseGifts(promotion.promotion_id, selection),
+                          {button('Подтвердить подарки', () => orderInteraction(() => void basket.chooseGifts(promotion.promotion_id, selection)),
                             {disabled: busy || selection.length !== choice.required})}
                         </>
                       ) : null}
                     </View>
                   );
                 })}
-              </View>
-              <View style={[styles.totals, {borderColor: theme.border}]}>
-                {totalLine('Товары', `${basket.quantity} шт.`)}
-                {draft.cart?.discount_amount ? <>
-                  {totalLine('Без скидки', money(draft.cart.subtotal_amount))}
-                  {totalLine('Скидка', `−${money(draft.cart.discount_amount)}`)}
-                </> : null}
-                {totalLine('Итого', money(draft.cart?.total_amount ?? draft.lines.reduce((sum, line) => sum + line.price * line.quantity, 0)), true)}
+              </View> : null}
+              {promoControls}
+              <View style={styles.details}>
+                <Text accessibilityRole="header" style={[styles.heading, {color: theme.text}]}>Детали</Text>
+                {detailLine(cartQuantityLabel(basket.quantity), money(draft.cart?.subtotal_amount ?? cartTotal))}
+                {draft.cart?.discount_amount ? detailLine('Скидка', `−${money(draft.cart.discount_amount)}`) : null}
+                {detailLine(choice?.mode === 'pickup' ? 'Самовывоз' : 'Доставка', deliveryLabel)}
+                {detailLine('Бонусы', draft.cart ? `+${draft.cart.points_earned ?? 0}` : '—')}
+                {stopped ? <Text style={styles.checkoutWarning}>Уберите недоступные товары</Text> : null}
               </View>
             </>
           ) : null}
         </>
-      )}
+      ) : null}
     </ScrollView>
-    {!pending && !preview && !checkoutStep && draft.lines.length > 0 ? <View style={[styles.footer, {backgroundColor: dark ? '#211B1D' : '#FFFFFF'}]}>
-      {stopped ? <Text style={{color: '#DC2626', textAlign: 'center'}}>Уберите недоступные товары</Text> : null}
-      <Pressable accessibilityRole="button" accessibilityLabel="К оформлению заказа" disabled={busy || stopped}
-        onPress={() => setCheckoutStep(true)} style={[styles.checkoutButton, {backgroundColor: color}, (busy || stopped) && styles.disabled]}>
-        <Text style={{color: '#FFFFFF', fontSize: 16, fontWeight: '600'}}>К оформлению заказа</Text>
-        <Text style={{color: '#FFFFFF', fontSize: 18}}>→</Text>
+    {!pending && draft.lines.length > 0 ? <View style={[styles.footer, {borderTopColor: divider}]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Оформить заказ, ${checkoutTotal}`} disabled={busy || stopped}
+        onPress={() => {setCheckoutStarted(true); onCheckout();}} style={[styles.checkoutButton, {backgroundColor: color}, (busy || stopped) && styles.disabled]}>
+        <Text style={styles.checkoutLabel}>Оформить заказ</Text>
+        <Text style={styles.checkoutTotal}>{checkoutTotal}</Text>
       </Pressable>
     </View> : null}
+    </View>
+    {checkoutStarted && !pending ? (
+      <View style={[styles.cartSheet, !showingCheckout && styles.hidden]}>
+        <CheckoutForm api={api} branch={branch} basket={basket} fulfillment={fulfillment} dark={dark} color={color}
+          onChooseFulfillment={onChooseFulfillment} promoControls={promoControls} visible={showingCheckout} apiUrl={apiUrl} />
+      </View>
+    ) : null}
+    {promoOpen && !pending && draft.lines.length > 0 ? (
+      <CheckoutSheet title="Промокод" onClose={() => {if (!busy) setPromoOpen(false);}}
+        theme={{white: sheetBackground, ink: theme.text}}>
+        <TextInput accessibilityLabel="Промокод" placeholder="Введите промокод" placeholderTextColor={theme.muted}
+          value={promo} onChangeText={value => {setPromo(value); setPromoError('');}} autoCapitalize="characters"
+          autoCorrect={false} maxLength={32} editable={!busy} returnKeyType="done" onSubmitEditing={() => void submitPromo()}
+          style={[styles.field, {color: theme.text, borderColor: divider, backgroundColor: neutralSurface}]} />
+        {promoError ? <Text accessibilityLiveRegion="polite" style={styles.checkoutWarning}>{promoError}</Text> : null}
+        {button('Применить', () => void submitPromo(), {primary: true, disabled: busy || !promo.trim()})}
+        {activePromo ? button('Убрать промокод', () => void submitPromo(true), {disabled: busy}) : null}
+      </CheckoutSheet>
+    ) : null}
+    </View>
+  );
+}
+
+const demoOffers = [
+  {id: 'pickup', name: 'Скидка на самовывоз', description: 'Скидка при выборе самовывоза.'},
+  {id: 'gift', name: 'Подарок к заказу', description: 'Подарок при заказе от указанной суммы.'},
+];
+
+function CartOffers({api, branchId, apiUrl, theme, applied}: {
+  api: ApiRequest; branchId: string; apiUrl: string; theme: {text: string; muted: string; surface: string; border: string};
+  applied: Cart['promotions'];
+}) {
+  const load = useCallback(() => getRunningPromotions(api, branchId), [api, branchId]);
+  const {data} = useProfileResource(load);
+  const showExamples = data?.length === 0 && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/?$/.test(apiUrl);
+  const offers = showExamples ? demoOffers : data?.filter(offer => !applied?.some(item => item.promotion_id === offer.id));
+  if (!offers?.length) return null;
+
+  return (
+    <View style={styles.suggestions}>
+      <Text accessibilityRole="header" style={[styles.heading, {color: theme.text}]}>Акции</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.carousel}>
+        {offers.map(offer => (
+          <View key={offer.id} style={[styles.offer, {backgroundColor: theme.surface, borderColor: theme.border}]}>
+            <Text style={[styles.offerTitle, {color: theme.text}]}>{offer.name}</Text>
+            {offer.description ? <Text style={{color: theme.muted}}>{offer.description}</Text> : null}
+          </View>
+        ))}
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {flex: 1},
+  hidden: {display: 'none'},
+  cartSheet: {flex: 1, borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: 'hidden'},
   content: {padding: 20, gap: 12, paddingBottom: 28},
   title: {fontSize: 26, fontWeight: '700'},
   heading: {fontSize: 17, fontWeight: '700'},
   text: {fontSize: 15},
-  final: {fontSize: 19, fontWeight: '700'},
+  detailValue: {fontSize: 15, fontWeight: '600', flexShrink: 1, textAlign: 'right', marginStart: 'auto'},
   card: {borderWidth: 1, borderRadius: 16, padding: 14, gap: 10},
   control: {minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, borderWidth: 1},
   disabled: {opacity: 0.46},
   field: {minHeight: 47, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12},
   stack: {gap: 8},
-  row: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8},
   between: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8},
-  itemCard: {borderRadius: 24, padding: 12, gap: 12},
-  itemTop: {flexDirection: 'row', gap: 12},
-  itemDetails: {flex: 1, gap: 4},
-  itemName: {fontSize: 14, fontWeight: '600', flexShrink: 1},
-  photo: {width: 72, height: 72, borderRadius: 16, overflow: 'hidden', backgroundColor: '#F9FAFB', alignItems: 'center', justifyContent: 'center'},
-  photoImage: {width: 72, height: 72},
-  remove: {width: 32, height: 32, alignItems: 'center', justifyContent: 'center'},
-  itemBottom: {borderTopWidth: 1, paddingTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8},
-  itemPrice: {fontSize: 16, fontWeight: '700'},
+  itemRow: {flexDirection: 'row', gap: 14},
+  itemDivider: {height: StyleSheet.hairlineWidth, marginHorizontal: 8},
+  itemDetails: {flex: 1, gap: 6},
+  itemName: {fontSize: 16, fontWeight: '700', includeFontPadding: false},
+  photo: {width: 88, height: 88, borderRadius: 16, overflow: 'hidden'},
+  photoImage: {width: '100%', height: '100%'},
+  itemBottom: {minHeight: 32, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8},
+  itemBottomAtEnd: {marginTop: 'auto'},
+  prices: {flexShrink: 1, alignItems: 'flex-end'},
+  itemPrice: {fontSize: 19, fontWeight: '800'},
+  previousPrice: {fontSize: 12, textDecorationLine: 'line-through'},
   unavailable: {alignSelf: 'flex-start', color: '#DC2626', backgroundColor: '#FEF2F2', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, fontSize: 12, fontWeight: '600'},
-  quantity: {flexDirection: 'row', alignItems: 'center', borderRadius: 20, padding: 2},
-  quantityButton: {width: 28, height: 28, alignItems: 'center', justifyContent: 'center'},
+  editItem: {alignSelf: 'flex-start', marginBottom: 4},
+  editLabel: {fontSize: 14, fontWeight: '700', includeFontPadding: false},
+  quantity: {flexDirection: 'row', alignItems: 'center', borderRadius: 16},
+  quantityButton: {width: 32, height: 32, alignItems: 'center', justifyContent: 'center'},
+  quantityStroke: {width: 12, height: 2, borderRadius: 1},
+  quantityPlus: {position: 'absolute', transform: [{rotate: '90deg'}]},
+  quantityValue: {fontSize: 15, fontWeight: '700', minWidth: 32, textAlign: 'center'},
+  suggestions: {gap: 8, marginTop: 16},
+  carousel: {gap: 10},
+  recommendation: {width: 126, padding: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, gap: 6},
+  recommendationDetails: {flex: 1, gap: 4},
+  recommendationPhoto: {width: '100%', height: 82},
+  recommendationName: {fontSize: 14, fontWeight: '700'},
+  recommendationPrice: {minHeight: 36, borderRadius: 18, paddingHorizontal: 10,
+    alignItems: 'center', justifyContent: 'center'},
+  recommendationPriceText: {color: '#FFFFFF', fontSize: 14, fontWeight: '700', textAlign: 'center'},
+  offer: {width: 236, minHeight: 94, borderRadius: 18, padding: 14, borderWidth: StyleSheet.hairlineWidth, gap: 6},
+  offerTitle: {fontSize: 16, fontWeight: '700'},
   empty: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 56},
-  totals: {borderTopWidth: 1, paddingTop: 16, gap: 8},
+  details: {gap: 6},
   promoSection: {gap: 8},
-  promoRow: {flexDirection: 'row', alignItems: 'center', gap: 8},
-  promoField: {flex: 1, minWidth: 0},
-  footer: {paddingHorizontal: 20, paddingTop: 8, paddingBottom: 16, gap: 8},
-  checkoutButton: {minHeight: 48, borderRadius: 16, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  promoTrigger: {minHeight: 48, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 6,
+    alignItems: 'center', justifyContent: 'center'},
+  promoLabel: {fontSize: 18, fontWeight: '700', textAlign: 'center'},
+  checkoutWarning: {color: '#DC2626', fontSize: 14},
+  footer: {paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, borderTopWidth: StyleSheet.hairlineWidth},
+  checkoutButton: {minHeight: 48, borderRadius: 16, paddingHorizontal: 20, paddingVertical: 8,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10},
+  checkoutLabel: {color: '#FFFFFF', fontSize: 16, fontWeight: '600', flexShrink: 1},
+  checkoutTotal: {color: '#FFFFFF', fontSize: 18, fontWeight: '700'},
 });

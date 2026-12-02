@@ -22,6 +22,24 @@ export type Address = {
   geo_precision?: number | null;
 };
 type WireAddress = Omit<Address, 'label'> & {label?: string | null; value?: string};
+
+export function formatDeliveryAddress(address: Address | null | undefined) {
+  if (!address) return '';
+  return [
+    address.street || address.label,
+    address.house && `д. ${address.house}`,
+    address.apartment && `кв. ${address.apartment}`,
+    address.entrance && `подъезд ${address.entrance}`,
+    address.floor && `этаж ${address.floor}`,
+  ].filter(Boolean).join(', ');
+}
+
+export function splitStreetLine(value: string) {
+  const line = value.trim();
+  const house = /^(.*?)(?:,\s*|\s+)(?:д(?:ом)?\.?\s*)?(\d[0-9a-zа-яё/-]*(?:\s+(?:корп\.?|стр\.?)\s*\d+[a-zа-яё]?)?)$/i.exec(line);
+  return house ? {street: house[1].trim(), house: house[2]} : {street: line, house: null};
+}
+
 export type DeliveryQuote = {
   status: 'ok' | 'below_minimum' | 'outside_zones' | 'no_coordinates';
   price: number | null;

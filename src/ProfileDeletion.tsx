@@ -25,7 +25,7 @@ function deletionError(error: unknown) {
   return 'Не удалось связаться с сервером. Проверьте подключение и повторите.';
 }
 
-export function ProfileDeletion({api, theme, onBack}: {api: ApiRequest; theme: AccountTheme; onBack: () => void}) {
+export function ProfileDeletion({api, theme}: {api: ApiRequest; theme: AccountTheme}) {
   const styles = useProfileStyles(theme);
   const read = useCallback(() => api<Envelope<Receipt | null>>({path: deletionPath}).then(response => response.data), [api]);
   const lookup = useProfileResource(read);
@@ -154,7 +154,7 @@ export function ProfileDeletion({api, theme, onBack}: {api: ApiRequest; theme: A
   const seconds = '0' + remaining % 60;
   const waiting = challenge?.mode === 'inbound' || challenge?.codeConfirmed;
   return (
-    <ProfileScroll styles={styles} title="Удаление аккаунта" onBack={onBack}>
+    <ProfileScroll styles={styles} title="Удаление аккаунта">
       <ProfileLoadState {...lookup} styles={styles} />
       {receipt ? (
         <View style={styles.card}>

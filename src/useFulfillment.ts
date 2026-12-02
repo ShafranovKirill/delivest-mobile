@@ -1,15 +1,16 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
+import {device} from './diagnosticsApi';
 import type {ApiRequest} from './diagnosticsApi';
 import {
   addressAt, cartChanges, deliverySettings, fulfillmentMethods, getQuote, getSavedAddresses,
-  hasPoint, loadCart, storeAddress, suggestionsFor, updateCartMode,
+  hasPoint, loadCart, splitStreetLine, storeAddress, suggestionsFor,
 } from './fulfillment';
 import type {Address, DeliveryQuote, FulfillmentCart, Mode} from './fulfillment';
-import {orderTimes} from './orderTime';
+import {branchNotice, orderTimes} from './orderTime';
 import type {Branch, StorefrontSnapshot} from './storefront';
 
-type Options = {addressMap?: boolean | null; branchRevision?: string};
+type Options = {addressMap?: boolean | null; branchRevision?: string; addressSelectionKey?: string};
 type CustomerMode = Exclude<Mode, 'dine_in'>;
 
 function customerMethods(branch: Branch | null | undefined): CustomerMode[] {
@@ -17,9 +18,8 @@ function customerMethods(branch: Branch | null | undefined): CustomerMode[] {
 }
 export type FulfillmentChoice = {
   branchId: string;
-  mode: Mode;
+  mode: CustomerMode;
   address: Address | null;
-  time: string | null;
   quote: DeliveryQuote | null;
 };
 
@@ -28,7 +28,7 @@ const defaultMessage = 'Не удалось обновить условия по
 function manualAddress(text: string): Address | null {
   const label = text.trim();
   if (!label) return null;
-  return {label, street: label, latitude: null, longitude: null};
+  return {label, ...splitStreetLine(label), latitude: null, longitude: null};
 }
 
 function isComplete(address: Address, requiresCoordinates: boolean) {
@@ -47,8 +47,10 @@ export function useFulfillment(
   const [suggestions, setSuggestions] = useState<Address[]>([]);
   const [suggestionError, setSuggestionError] = useState('');
   const [savedAddresses, setSavedAddresses] = useState<Address[]>([]);
+  const [addressBookError, setAddressBookError] = useState('');
+  const [savingAddress, setSavingAddress] = useState(false);
+  const savingAddressRef = useRef(false);
   const [quote, setQuote] = useState<DeliveryQuote | null>(null);
-  const [time, changeTime] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [freshDetails, setFreshDetails] = useState<{
     branch: Branch;
@@ -57,11 +59,10 @@ export function useFulfillment(
   const [cart, setCart] = useState<FulfillmentCart | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [locating, setLocating] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState('');
   const [changes, setChanges] = useState<string[]>([]);
-  const [confirmed, setConfirmed] = useState<FulfillmentChoice | null>(null);
+  const [choices, setChoices] = useState<Record<string, FulfillmentChoice>>({});
   const suggestionGeneration = useRef(0);
   const quoteGeneration = useRef(0);
   const addressGeneration = useRef(0);
@@ -69,7 +70,6 @@ export function useFulfillment(
   const lastCart = useRef<{branchId: string; cart: FulfillmentCart | null} | null>(null);
   const comparisonCart = useRef<FulfillmentCart | null>(null);
   const confirmationPending = useRef(false);
-  const savePending = useRef(false);
   const latestBranch = useRef(branch?.id);
   latestBranch.current = branch?.id;
   const branchId = branch?.id;
@@ -78,18 +78,21 @@ export function useFulfillment(
   const currentBranch = latestDetails?.branch ?? branch;
   const methods = useMemo(() => customerMethods(currentBranch), [currentBranch]);
   const settings = deliverySettings(currentBranch, latestDetails?.addressMap ?? options.addressMap);
+  const savedChoice = branchId ? choices[branchId] : undefined;
+  const confirmed = savedChoice && methods.includes(savedChoice.mode) &&
+    (savedChoice.mode !== 'delivery' || (savedChoice.address && isComplete(savedChoice.address, settings.requiresCoordinates)))
+    ? savedChoice : null;
   const candidateAddress = useMemo(
     () => address ?? (!settings.requiresCoordinates ? manualAddress(query) : null),
     [address, query, settings.requiresCoordinates],
   );
 
-  const invalidateDraft = useCallback((resetTime = true) => {
+  const invalidateDraft = useCallback(() => {
     draftGeneration.current += 1;
     quoteGeneration.current += 1;
     setQuote(null);
     setLoadingQuote(false);
     setError('');
-    if (resetTime) changeTime(null);
   }, []);
 
   useEffect(() => {
@@ -193,39 +196,43 @@ export function useFulfillment(
   }, [address, api, invalidateDraft, query, selectAddress]);
 
   const loadSaved = useCallback(async () => {
+    setAddressBookError('');
     try {
-      setSavedAddresses(await getSavedAddresses(api));
+      const [list, preferredId] = await Promise.all([
+        getSavedAddresses(api),
+        options.addressSelectionKey ? device.read(options.addressSelectionKey).catch(() => null) : null,
+      ]);
+      setSavedAddresses(list);
+      return list.find(item => preferredId && item.id === preferredId) ?? list[0] ?? null;
     } catch {
-      setError('Не удалось загрузить сохранённые адреса.');
+      setAddressBookError('Не удалось загрузить адреса. Попробуйте ещё раз.');
+      return undefined;
     }
-  }, [api]);
+  }, [api, options.addressSelectionKey]);
 
-  const saveAddress = useCallback(async (details: Partial<Address> = {}) => {
-    if (!candidateAddress || savePending.current) return false;
-    const value = {...candidateAddress, ...details};
-    if (!isComplete(value, settings.requiresCoordinates)) {
-      setError('Укажите улицу, дом и точку на карте.');
-      return false;
+  const saveDeliveryAddress = useCallback(async (id: string | null, details: Partial<Address>) => {
+    if (savingAddressRef.current || !candidateAddress) return null;
+    const value = {...candidateAddress, ...details, id: id ?? undefined};
+    if (!isComplete(value, settings.requiresCoordinates) || !value.house?.trim() || (settings.showCity && !value.city?.trim())) {
+      setAddressBookError('Укажите улицу и дом для доставки.');
+      return null;
     }
-    const generation = addressGeneration.current;
-    const targetBranch = latestBranch.current;
-    const active = () => generation === addressGeneration.current && targetBranch === latestBranch.current;
-    savePending.current = true;
-    setSaving(true);
-    setError('');
+    savingAddressRef.current = true;
+    setSavingAddress(true);
+    setAddressBookError('');
     try {
       const saved = await storeAddress(api, value);
-      if (active()) selectAddress(saved);
-      await loadSaved();
-      return true;
+      setSavedAddresses(previous => [saved, ...previous.filter(item => item.id !== saved.id)]);
+      selectAddress(saved);
+      return saved;
     } catch {
-      if (active()) setError('Не удалось сохранить адрес.');
-      return false;
+      setAddressBookError('Не удалось сохранить адрес. Проверьте данные и повторите.');
+      return null;
     } finally {
-      savePending.current = false;
-      setSaving(false);
+      savingAddressRef.current = false;
+      setSavingAddress(false);
     }
-  }, [api, candidateAddress, loadSaved, selectAddress, settings.requiresCoordinates]);
+  }, [api, candidateAddress, selectAddress, settings.requiresCoordinates, settings.showCity]);
 
   const refresh = useCallback(async () => {
     if (!branchId || confirmationPending.current) return false;
@@ -242,7 +249,7 @@ export function useFulfillment(
       }
       lastCart.current = {branchId, cart: freshCart};
       setCart(freshCart);
-      if (mode !== 'delivery' || !candidateAddress || !isComplete(candidateAddress, settings.requiresCoordinates)) {
+      if (mode !== 'delivery' || !settings.requiresCoordinates || !candidateAddress || !isComplete(candidateAddress, true)) {
         setQuote(null);
         return true;
       }
@@ -284,26 +291,15 @@ export function useFulfillment(
   }, [refresh]);
 
   const schedule = useMemo(() => orderTimes(
-    currentBranch?.branch_info, mode, quote?.minutes ?? null, now, cart?.prep_minutes ?? null,
-  ), [currentBranch?.branch_info, cart?.prep_minutes, mode, now, quote?.minutes]);
+    currentBranch?.branch_info, confirmed?.mode ?? mode, (confirmed ? confirmed.quote : quote)?.minutes ?? null,
+    now, cart?.prep_minutes ?? null,
+  ), [currentBranch?.branch_info, cart?.prep_minutes, confirmed, mode, now, quote]);
+  const notice = useMemo(() => currentBranch?.branch_info ? branchNotice(currentBranch.branch_info, now) : null,
+    [currentBranch?.branch_info, now]);
 
-  const setTime = useCallback((value: string | null) => {
-    draftGeneration.current += 1;
-    changeTime(value);
-  }, []);
-
-  const changeBranch = useCallback((id: string) => {
-    if (id === branchId || confirmationPending.current) return;
-    if (lastCart.current) comparisonCart.current ??= lastCart.current.cart;
-    invalidateDraft();
-    addressGeneration.current += 1;
-    setLocating(false);
-    setCart(null);
-    onBranchChange(id);
-  }, [branchId, invalidateDraft, onBranchChange]);
-
-  const confirm = useCallback(async (details: Partial<Address> = {}) => {
-    if (!branchId || confirmationPending.current) return false;
+  const confirm = useCallback(async (details: Partial<Address> = {}, pickupBranchId?: string) => {
+    const targetId = mode === 'pickup' ? pickupBranchId ?? branchId : branchId;
+    if (!targetId || confirmationPending.current) return false;
     const value = mode === 'delivery' && candidateAddress ? {...candidateAddress, ...details} : null;
     if (mode === 'delivery' && (!value || !isComplete(value, settings.requiresCoordinates))) {
       setError(settings.requiresCoordinates ? 'Укажите адрес и подтвердите точку на карте.' : 'Укажите адрес доставки.');
@@ -317,74 +313,48 @@ export function useFulfillment(
     setConfirming(true);
     setError('');
     try {
-      const response = await api<StorefrontSnapshot>({
-        path: `/client/storefront/v1/bootstrap?branch_id=${encodeURIComponent(branchId)}`,
-      });
+      let resultQuote: DeliveryQuote | null = null;
+      if (mode === 'pickup' || settings.requiresCoordinates) {
+        const response = await api<StorefrontSnapshot>({
+          path: `/client/storefront/v1/bootstrap?branch_id=${encodeURIComponent(targetId)}`,
+        });
+        if (!active()) return false;
+        const currentBranch = response.selected_branch;
+        if (currentBranch?.id !== targetId || !customerMethods(currentBranch).includes(mode)) {
+          setError('Этот способ получения сейчас недоступен. Выберите другой.');
+          return false;
+        }
+        if (targetId === branchId) setFreshDetails({branch: currentBranch, addressMap: response.franchise?.address_map});
+        const freshSettings = deliverySettings(currentBranch, response.franchise?.address_map ?? options.addressMap);
+        if (value && !isComplete(value, freshSettings.requiresCoordinates)) {
+          setError('Для этого адреса нужно подтвердить точку на карте.');
+          return false;
+        }
+        if (value && freshSettings.requiresCoordinates) {
+          const subtotal = lastCart.current?.branchId === targetId ? lastCart.current.cart?.total_amount ?? 0 : 0;
+          resultQuote = await getQuote(api, targetId, value, subtotal, true);
+          if (!active()) return false;
+          setQuote(resultQuote);
+          if (resultQuote.status !== 'ok' && resultQuote.status !== 'below_minimum') {
+            setError('Доставка по этому адресу недоступна. Укажите другой адрес или выберите самовывоз.');
+            return false;
+          }
+        }
+      }
       if (!active()) return false;
-      const currentBranch = response.selected_branch;
-      if (currentBranch?.id !== branchId) {
-        setError('Филиал сейчас недоступен. Выберите другой.');
-        return false;
+      if (value?.id && options.addressSelectionKey) {
+        await device.write(options.addressSelectionKey, value.id).catch(() => undefined);
+        if (!active()) return false;
       }
-      setFreshDetails({branch: currentBranch, addressMap: response.franchise?.address_map});
-      if (!customerMethods(currentBranch).includes(mode)) {
-        setError('Этот способ получения сейчас недоступен. Выберите другой.');
-        return false;
+      if (value) {
+        changeAddress(value);
+        changeQuery(value.label);
       }
-      setNow(new Date());
-      const freshSettings = deliverySettings(currentBranch, response.franchise?.address_map ?? options.addressMap);
-      if (value && !isComplete(value, freshSettings.requiresCoordinates)) {
-        setError('Для этого адреса нужно подтвердить точку на карте.');
-        return false;
+      setChoices(previous => ({...previous, [targetId]: {branchId: targetId, mode, address: value, quote: resultQuote}}));
+      if (targetId !== branchId) {
+        if (lastCart.current) comparisonCart.current ??= lastCart.current.cart;
+        onBranchChange(targetId);
       }
-      const original = await loadCart(api, branchId, true);
-      if (!active()) return false;
-      const initialQuote = value
-        ? await getQuote(api, branchId, value, original?.total_amount ?? 0, freshSettings.requiresCoordinates)
-        : null;
-      if (!active()) return false;
-      let available = orderTimes(
-        currentBranch.branch_info, mode, initialQuote?.minutes ?? null, new Date(), original?.prep_minutes ?? null,
-      );
-      if (!available.isAvailable(time)) {
-        setQuote(initialQuote);
-        setCart(original);
-        changeTime(null);
-        if (!available.paused) setError('Это время больше недоступно. Выберите другое.');
-        return false;
-      }
-
-      if (initialQuote && initialQuote.status !== 'ok' && initialQuote.status !== 'below_minimum') {
-        setQuote(initialQuote);
-        setError('Доставка по этому адресу недоступна. Укажите другой адрес или выберите самовывоз.');
-        return false;
-      }
-      const result = original ? await updateCartMode(api, original, mode) : null;
-      if (!active()) return false;
-      const resultQuote = value
-        ? await getQuote(api, branchId, value, result?.total_amount ?? 0, freshSettings.requiresCoordinates)
-        : null;
-      if (!active()) return false;
-      const oldCart = comparisonCart.current ?? lastCart.current?.cart ?? original;
-      const differences = cartChanges(oldCart, result);
-      comparisonCart.current = null;
-      lastCart.current = {branchId, cart: result};
-      setCart(result);
-      if (differences.length > 0) setChanges(differences);
-      setQuote(resultQuote);
-      available = orderTimes(
-        currentBranch.branch_info, mode, resultQuote?.minutes ?? null, new Date(), result?.prep_minutes ?? null,
-      );
-      if (!available.isAvailable(time)) {
-        changeTime(null);
-        setError('Это время больше недоступно. Выберите другое.');
-        return false;
-      }
-      if (resultQuote && resultQuote.status !== 'ok' && resultQuote.status !== 'below_minimum') {
-        setError('Доставка по этому адресу недоступна. Укажите другой адрес или выберите самовывоз.');
-        return false;
-      }
-      setConfirmed({branchId, mode, address: value, time, quote: resultQuote});
       return true;
     } catch {
       if (active()) setError(defaultMessage);
@@ -393,12 +363,14 @@ export function useFulfillment(
       confirmationPending.current = false;
       setConfirming(false);
     }
-  }, [api, branchId, candidateAddress, mode, options.addressMap, settings.requiresCoordinates, time]);
+  }, [api, branchId, candidateAddress, mode, onBranchChange, options.addressMap, options.addressSelectionKey, settings.requiresCoordinates]);
 
   return {
-    mode, query, address, suggestions, suggestionError, savedAddresses, quote, time, schedule,
-    busy: loadingQuote || locating || saving || confirming, confirming, locating, error, changes,
+    mode, query, address, suggestions, suggestionError, savedAddresses, quote, schedule,
+    busy: loadingQuote || locating || confirming, confirming, locating, error, changes,
     confirmed, methods, ...settings,
-    setMode, setQuery, selectAddress, selectPoint, loadSaved, saveAddress, setTime, refresh, confirm, changeBranch,
+    branchNotice: notice, addressBookError, savingAddress,
+    clearAddressBookError: () => setAddressBookError(''),
+    setMode, setQuery, selectAddress, selectPoint, loadSaved, saveDeliveryAddress, refresh, confirm,
   };
 }

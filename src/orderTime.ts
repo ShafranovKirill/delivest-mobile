@@ -9,7 +9,7 @@ export type BranchSchedule = {
   timezone?: string | null;
   working_hours?: Record<string, OrderDayHours> | null;
   special_hours?: Record<string, OrderDayHours> | null;
-  intake?: {mode?: string; extra_minutes?: number | null} | null;
+  intake?: {mode?: string; extra_minutes?: number | null; until?: string | null; reason?: string | null} | null;
   maintenance?: {enabled?: boolean} | null;
   timing_mode?: string | null;
   fixed_delivery_minutes?: number | null;
@@ -47,7 +47,7 @@ function parseClock(value?: string | null) {
   return minute <= dayMinutes ? minute : null;
 }
 
-function windowFor(info: BranchSchedule, day: number) {
+function windowFor(info: BranchSchedule, day: number, useCutoff = true) {
   const weekly = info.working_hours;
   const hasWeek = !!weekly && Object.keys(weekly).length > 0;
   const exception = info.special_hours?.[dateKey(day)];
@@ -55,9 +55,46 @@ function windowFor(info: BranchSchedule, day: number) {
   if (!row) return hasWeek ? null : {start: day, end: day + dayMinutes, explicit: false, continuous: true};
   if (String(row.enabled) !== 'true') return null;
   const open = parseClock(row.open) ?? 0;
-  const cutoff = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.order_until ?? '') ? parseClock(row.order_until) : null;
+  const cutoff = useCutoff && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.order_until ?? '') ? parseClock(row.order_until) : null;
   const end = cutoff ?? parseClock(row.close) ?? dayMinutes;
   return {start: day + open, end: day + end + (end <= open ? dayMinutes : 0), explicit: cutoff !== null, continuous: false};
+}
+
+export type BranchNotice = {
+  state: 'closed' | 'paused' | 'cutoff';
+  description: string | null;
+  reason?: string | null;
+};
+
+export function branchNotice(info: BranchSchedule, now: Date): BranchNotice | null {
+  const at = wallMinute(now, info.timezone);
+  const today = Math.floor(at / dayMinutes) * dayMinutes;
+  const isOpen = (cutoff: boolean) => [-1, 0].some(offset => {
+    const window = windowFor(info, today + offset * dayMinutes, cutoff);
+    return window != null && window.start <= at && at < window.end;
+  });
+  const paused = info.maintenance?.enabled === true || info.intake?.mode === 'paused';
+  const state = !isOpen(false) ? 'closed' : paused ? 'paused' : !isOpen(true) ? 'cutoff' : null;
+  if (!state) return null;
+  let description: string | null = null;
+  if (state === 'paused') {
+    const until = info.intake?.until ? new Date(info.intake.until) : null;
+    if (until && Number.isFinite(until.getTime()) && until > now) {
+      description = `До ${clockLabel(wallMinute(until, info.timezone))}`;
+    }
+  } else if (paused) {
+    description = 'Приём заказов временно приостановлен';
+  } else {
+    for (let offset = 0; offset <= 7; offset++) {
+      const window = windowFor(info, today + offset * dayMinutes, state === 'cutoff');
+      if (!window || window.start <= at) continue;
+      const day = offset === 0 ? 'Сегодня' : offset === 1 ? 'Завтра'
+        : new Date(window.start * 60_000).toLocaleDateString('ru-RU', {weekday: 'short', day: 'numeric', month: 'long', timeZone: 'UTC'});
+      description = `${day} ${state === 'cutoff' ? 'начнём принимать заказы' : 'откроемся'} в ${clockLabel(window.start)}`;
+      break;
+    }
+  }
+  return {state, description, reason: state === 'paused' ? info.intake?.reason : null};
 }
 
 export function branchHoursToday(info: BranchSchedule = {}, now = new Date()): OrderDayHours | null {

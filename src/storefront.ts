@@ -8,6 +8,9 @@ export type Branch = {
   branch_info?: BranchSchedule & {
     address?: string | null;
     phone_number?: string | null;
+    vk_url?: string | null;
+    whatsapp_url?: string | null;
+    instagram_url?: string | null;
     city?: string | null;
     latitude?: number | null;
     longitude?: number | null;

@@ -143,7 +143,7 @@ function AddressEditor({api, theme, address, onClose, onSaved}: {
   );
 }
 
-export function ProfileAddresses({api, theme, onBack}: {api: ApiRequest; theme: AccountTheme; onBack: () => void}) {
+export function ProfileAddresses({api, theme}: {api: ApiRequest; theme: AccountTheme}) {
   const styles = useProfileStyles(theme);
   const load = useCallback(() => getProfileAddresses(api), [api]);
   const result = useProfileResource(load);
@@ -174,7 +174,7 @@ export function ProfileAddresses({api, theme, onBack}: {api: ApiRequest; theme: 
 
   return (
     <>
-      <ProfileScroll styles={styles} title="Мои адреса" onBack={onBack}>
+      <ProfileScroll styles={styles} title="Мои адреса">
         <ProfileLoadState {...result} styles={styles} />
         {result.data?.length === 0 && <Text style={styles.muted}>У вас пока нет сохранённых адресов.</Text>}
         {result.data?.map(address => (

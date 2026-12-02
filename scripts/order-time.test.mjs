@@ -1,10 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {branchHoursToday, orderTimes} from '../src/orderTime.ts';
+import {branchHoursToday, branchNotice, orderTimes} from '../src/orderTime.ts';
 
 const row = (open, close, order_until) => ({enabled: true, open, close, order_until});
 const now = value => new Date(value);
 const moscow = {timezone: 'Europe/Moscow', fixed_delivery_minutes: 60};
+
+test('storefront notices distinguish closing, intake cutoff and pause in the branch timezone', () => {
+  const info = {
+    ...moscow,
+    working_hours: {tuesday: row('09:00', '22:00', '21:00'), wednesday: row('10:00', '22:00')},
+  };
+  assert.equal(branchNotice(info, now('2026-12-01T17:59:00Z')), null);
+  assert.equal(branchNotice(info, now('2026-12-01T18:00:00Z')).state, 'cutoff');
+  assert.equal(branchNotice(info, now('2026-12-01T19:00:00Z')).description, 'Завтра откроемся в 10:00');
+  const notice = branchNotice({...info, intake: {
+    mode: 'paused', until: '2026-12-01T18:00:00Z', reason: 'Настраиваем кухню',
+  }}, now('2026-12-01T17:00:00Z'));
+  assert.deepEqual(notice, {state: 'paused', description: 'До 21:00', reason: 'Настраиваем кухню'});
+});
 
 test('keeps ASAP available after closing until the branch cutoff, even with a later ETA', () => {
   const info = {...moscow, working_hours: {tuesday: row('09:00', '21:00', '22:30')}};

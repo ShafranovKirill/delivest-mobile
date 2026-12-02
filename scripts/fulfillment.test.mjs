@@ -2,8 +2,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addressAt, cartChanges, deliverySettings, fulfillmentMethods, getQuote, hasPoint, loadCart,
-  storeAddress, suggestionsFor, updateCartMode,
+  formatDeliveryAddress, splitStreetLine, storeAddress, suggestionsFor, updateCartMode,
 } from '../src/fulfillment.ts';
+
+test('checkout preserves house and apartment details from the combined street field', () => {
+  const street = splitStreetLine('Софийская наб., д. 34 стр. 4');
+  assert.deepEqual(street, {street: 'Софийская наб.', house: '34 стр. 4'});
+  assert.deepEqual(splitStreetLine('Улица 1905 года'), {street: 'Улица 1905 года', house: null});
+  assert.equal(formatDeliveryAddress({...street, label: '', latitude: null, longitude: null, apartment: '12'}),
+    'Софийская наб., д. 34 стр. 4, кв. 12');
+});
 
 test('branch modes and map requirement follow the response and franchise settings', () => {
   const branch = {id: 'center', name: 'Центр', branch_info: {

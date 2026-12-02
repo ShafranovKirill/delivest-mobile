@@ -1,29 +1,36 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Animated,
   AppState,
   BackHandler,
+  Easing,
   Image,
   type LayoutChangeEvent,
   Modal,
-  PanResponder,
   Pressable,
+  requireNativeComponent,
   ScrollView,
   type ScrollViewInstance,
   StatusBar,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
+  type ViewProps,
 } from 'react-native';
-import {SafeAreaView} from 'react-native-safe-area-context';
+import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import type {DiagnosticsConfig, ApiRequest} from './diagnosticsApi';
 import {FulfillmentPanel} from './FulfillmentPanel';
+import {CheckIcon} from './CheckIcon';
 import {useFulfillment} from './useFulfillment';
 import type {MobileTarget} from './mobileLinks';
 import type {useMobilePush} from './useMobilePush';
 import {StageFiveCartPanel} from './StageFiveCartPanel';
+import {cartStorageScope, type DraftLine} from './stageFiveCart';
 import {StoryViewer} from './StoryViewer';
 import {ProfileHome, ProfileLoyalty, ProfileSectionPanel, type ProfileSection} from './ProfilePanel';
 import {StageFiveOrders} from './StageFiveOrders';
+import {ClosedNotice, FulfillmentNotice} from './StorefrontNotices';
 import type {Order} from './stageFiveOrders';
 import {useStageFiveCart} from './useStageFiveCart';
 import {
@@ -43,13 +50,17 @@ import {
   toggleModifier,
 } from './storefront';
 
-const tabs = [
-  {id: 'menu', label: 'Меню', icon: require('./icons/menu.png')},
-  {id: 'basket', label: 'Корзина', icon: require('./icons/basket.png')},
-  {id: 'bonus', label: 'Бонусы', icon: require('./icons/bonus.png')},
-  {id: 'profile', label: 'Профиль', icon: require('./icons/profile.png')},
-] as const;
-type Tab = (typeof tabs)[number]['id'];
+const storefrontInset = 16;
+const storefrontIcons = {
+  brand: require('./icons/delivest.png'),
+  profile: require('./icons/profile.png'),
+  basket: require('./icons/storefront/cart-basket-bold.webp'),
+  bonusStar: require('./icons/storefront/bonus_star.png'),
+  bonusShade: require('./icons/storefront/bonus-shade.png'),
+};
+const AnimatedSafeAreaView = Animated.createAnimatedComponent(SafeAreaView);
+const ProductSheet = requireNativeComponent<ViewProps & {onProductSheetDismiss: () => void}>('DelivestProductSheet');
+type Tab = 'menu' | 'basket' | 'bonus' | 'profile';
 type OrderMode = 'active' | 'history' | 'methods';
 type Props = {
   config: DiagnosticsConfig;
@@ -110,6 +121,8 @@ function StoryArtwork({url, apiUrl, title, styles}: {url?: string | null; apiUrl
 }
 
 export function Storefront({config, api, owner, onLogout, bonusTargetVersion, orderTarget, storefrontTarget, promoTarget, onTargetUnavailable, push}: Props) {
+  const {height: windowHeight} = useWindowDimensions();
+  const {bottom: bottomInset} = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('menu');
   const [profileSection, setProfileSection] = useState<ProfileSection | null>(null);
   const [orderSupportPhone, setOrderSupportPhone] = useState<string | null>(null);
@@ -133,7 +146,6 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   const [theme, setTheme] = useState({
     name: config.displayName || 'Delivest',
     color: config.primary,
-    logo: '',
     dark: false,
   });
   const [loading, setLoading] = useState(true);
@@ -142,28 +154,35 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   const menuScroll = useRef<ScrollViewInstance>(null);
   const categoryScroll = useRef<ScrollViewInstance>(null);
   const sectionOffsets = useRef<Record<string, number>>({});
-  const chipOffsets = useRef<Record<string, {x: number; width: number}>>({});
+  const chipOffsets = useRef<Record<string, number>>({});
   const categoryBarHeight = useRef(72);
   const menuHeight = useRef(0);
   const viewportHeight = useRef(0);
   const menuOffset = useRef(0);
   const activeTap = useRef<number | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
+  const branchSheetOffset = useRef(new Animated.Value(0)).current;
   const [productId, setProductId] = useState<string | null>(null);
+  const [editingLine, setEditingLine] = useState<DraftLine | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const closeProduct = useCallback(() => {
+    setProductId(null);
+    setEditingLine(null);
+  }, []);
+  useEffect(() => {
+    if (tab !== 'basket') setCheckoutOpen(false);
+  }, [tab]);
   const [storyIndex, setStoryIndex] = useState<number | null>(null);
+  const [bonusFromProfile, setBonusFromProfile] = useState(false);
   const [fulfillmentOpen, setFulfillmentOpen] = useState(false);
   const [fulfillmentMode, setFulfillmentMode] = useState<'delivery' | 'pickup' | undefined>();
   const [fulfillmentPrompt, setFulfillmentPrompt] = useState(false);
-  const promptedBranches = useRef(new Set<string>());
   const [selection, setSelection] = useState<Selection>({});
   const [addingProduct, setAddingProduct] = useState(false);
   const adding = useRef(false);
   const generation = useRef(0);
   const activeBranch = useRef<string | null>(branchId);
   const snapshotRef = useRef<StorefrontSnapshot | null>(null);
-  const fallbackTheme = useRef(theme);
-  const currentTheme = useRef(theme);
-  currentTheme.current = theme;
   snapshotRef.current = snapshot;
   activeBranch.current = branchId;
 
@@ -189,11 +208,13 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   const closeProfileSection = useCallback(() => {
     setProfileSection(current => {
       if (current === 'privacy' || current === 'consent' || current === 'offer' || current === 'terms') return 'documents';
+      if (current === 'documents' || current === 'deletion' || (current === 'support' && !orderMode)) return 'settings';
       return null;
     });
-  }, []);
+  }, [orderMode]);
 
   function showLoyalty() {
+    setBonusFromProfile(tab === 'profile');
     setProfileSection(null);
     setOrderId(null);
     setOrderMode(null);
@@ -291,36 +312,31 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     return () => clearTimeout(timer);
   }, [snapshot?.valid_until, refresh]);
 
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (productId) {
-        setProductId(null);
-        return true;
-      }
-      if (branchOpen) {
-        setBranchOpen(false);
-        return true;
-      }
-      if (profileSection) {
-        closeProfileSection();
-        return true;
-      }
-      if (orderId) {
-        setOrderId(null);
-        return true;
-      }
-      if (orderMode) {
-        setOrderMode(null);
-        return true;
-      }
-      if (tab !== 'menu') {
-        setTab('menu');
-        return true;
-      }
+  const goBack = useCallback(() => {
+    if (productId) {
+      closeProduct();
+    } else if (tab === 'basket' && checkoutOpen) {
+      setCheckoutOpen(false);
+    } else if (profileSection) {
+      closeProfileSection();
+    } else if (orderId) {
+      setOrderId(null);
+    } else if (orderMode) {
+      setOrderMode(null);
+    } else if (tab === 'bonus' && bonusFromProfile) {
+      setTab('profile');
+    } else if (tab !== 'menu') {
+      setTab('menu');
+    } else {
       return false;
-    });
+    }
+    return true;
+  }, [productId, closeProduct, checkoutOpen, profileSection, closeProfileSection, orderId, orderMode, tab, bonusFromProfile]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', goBack);
     return () => subscription.remove();
-  }, [productId, branchOpen, tab, orderId, orderMode, profileSection, closeProfileSection]);
+  }, [goBack]);
 
   const categories = useMemo(
     () =>
@@ -329,12 +345,16 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
     [snapshot?.menu],
   );
+  const activeCategoryId = categoryId ?? categories[0]?.id;
   const activateCategory = useCallback((id: string) => {
-    if (categoryId === id) return;
+    if (activeCategoryId === id) return;
     setCategoryId(id);
-    const chip = chipOffsets.current[id];
-    if (chip) categoryScroll.current?.scrollTo({x: Math.max(0, chip.x - 20), animated: true});
-  }, [categoryId]);
+    const offset = chipOffsets.current[id];
+    if (offset !== undefined) categoryScroll.current?.scrollTo({
+      x: id === categories[0]?.id ? 0 : Math.max(0, offset - storefrontInset),
+      animated: true,
+    });
+  }, [activeCategoryId, categories]);
   const updateCategoryFromOffset = useCallback((y: number) => {
     if (!menuHeight.current || !viewportHeight.current) return;
     const atEnd = y > 0 && y + viewportHeight.current >= menuHeight.current - 4;
@@ -423,6 +443,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     setProfileSection(null);
     setOrderMode(null);
     if (item) {
+      setEditingLine(null);
       setSelection(initialSelection(item));
       setProductId(item.id);
       setTab('menu');
@@ -435,6 +456,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   const fulfillment = useFulfillment(api, branch, chooseBranchId, {
     addressMap: snapshot?.franchise?.address_map,
     branchRevision: snapshot?.revisions?.branches,
+    addressSelectionKey: cartStorageScope(config, owner) + '/last-delivery-address',
   });
   const onOrder = useCallback((id: string, url?: string | null) => {
     presentedReceipt.current = id;
@@ -446,6 +468,13 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     setTab('profile');
   }, []);
   const basket = useStageFiveCart({api, config, owner, branch, fulfillment, onOrder});
+  const needsFulfillment = !!branch?.id && !fulfillment.confirmed && fulfillment.methods.length > 0;
+  const needsFulfillmentOnCartOpen = useRef(false);
+  needsFulfillmentOnCartOpen.current = needsFulfillment && basket.ready && !basket.pending && !fulfillmentOpen;
+  useEffect(() => {
+    if (tab === 'basket' && needsFulfillmentOnCartOpen.current) setFulfillmentPrompt(true);
+  }, [tab, branch?.id, basket.ready]);
+
   async function repeatOrder(order: Order) {
     if (!branch || !await basket.repeatOrder(order)) return false;
     setProfileSection(null);
@@ -467,61 +496,65 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   useEffect(() => {
     if (!brand) return;
     const dark = brand.default_theme === 'dark';
-    const logoUrl = (dark && brand.logo_dark_url) || brand.logo_url;
-    const logo = mediaUrl(logoUrl, config.apiUrl);
-    if (logoUrl && !logo) return;
-    let cancelled = false;
-    const verification = logo ? Image.prefetch(logo) : Promise.resolve(true);
-    void verification
-      .then((verified) => {
-        if (cancelled || !verified) return;
-        const candidate = (dark && brand.dark_primary_color) || brand.primary_color;
-        fallbackTheme.current = currentTheme.current;
-        setTheme({
-          name: brand.name || config.displayName || 'Delivest',
-          color: candidate && /^#[0-9a-f]{6}$/i.test(candidate) ? candidate : config.primary,
-          logo: logo ?? '',
-          dark,
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [brand, config.apiUrl, config.primary, config.displayName]);
+    const candidate = (dark && brand.dark_primary_color) || brand.primary_color;
+    setTheme({
+      name: brand.name || config.displayName || 'Delivest',
+      color: candidate && /^#[0-9a-f]{6}$/i.test(candidate) ? candidate : config.primary,
+      dark,
+    });
+  }, [brand, config.primary, config.displayName]);
   const valid = product ? selectionValid(product, selection) : false;
-  const productActionDisabled = addingProduct || (!basket.pending && (!valid || !basket.ready));
+  const productActionDisabled = addingProduct || (editingLine && basket.busy) || (!basket.pending && (!valid || !basket.ready));
   const stories = useMemo(() => (snapshot?.stories ?? []).filter(item => item.is_active !== false)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)), [snapshot?.stories]);
   const products = useMemo(() => categories.flatMap(item => item.products), [categories]);
-  const productPan = useMemo(() => PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onPanResponderRelease: (_event, gesture) => {
-      if (gesture.dy > 56 && gesture.dy > Math.abs(gesture.dx)) setProductId(null);
-    },
-  }), []);
 
-  function openProduct(item: Product) {
+  function showMenu() {
+    setOrderMode(null);
+    setOrderId(null);
+    setProfileSection(null);
+    setTab('menu');
+  }
+
+  function showProfile() {
+    setOrderMode(null);
+    setOrderId(null);
+    setProfileSection(null);
+    setTab('profile');
+  }
+
+  function openProduct(item: Product, line?: DraftLine) {
     if (item.stopped || item.is_active === false) return;
-    setSelection(initialSelection(item));
+    const selected = new Map(line?.modifiers.map(modifier => [modifier.id, modifier.quantity]));
+    setSelection(line ? Object.fromEntries((item.modifier_groups ?? []).map(group => [
+      group.id, Object.fromEntries(group.modifiers.flatMap(modifier => selected.has(modifier.id)
+        ? [[modifier.id, selected.get(modifier.id)!]] : [])),
+    ])) : initialSelection(item));
+    setEditingLine(line ?? null);
     setProductId(item.id);
+  }
+
+  function cartProduct(line: DraftLine) {
+    return products.find(item => item.id === line.productId && !item.stopped && item.is_active !== false &&
+      ((item.modifier_groups?.length ?? 0) > 0 || line.modifiers.length > 0));
   }
 
   async function addProduct() {
     if (basket.pending) {
-      setProductId(null);
+      closeProduct();
       setTab('basket');
       return;
     }
     if (!product || !valid || adding.current) return;
     adding.current = true;
     setAddingProduct(true);
-    const firstRegular = !basket.draft.lines.some(line => !line.stars && line.quantity > 0);
     try {
-      const added = await basket.addProduct(product, selection);
-      if (added) {
-        setProductId(null);
-        if (firstRegular) promptForFulfillment();
+      const saved = editingLine
+        ? await basket.editProduct(editingLine, product, selection)
+        : await basket.addProduct(product, selection);
+      if (saved) {
+        closeProduct();
+        promptForFulfillment();
       }
     } finally {
       adding.current = false;
@@ -530,9 +563,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   }
 
   function promptForFulfillment() {
-    if (!branch?.id || fulfillment.confirmed?.branchId === branch.id || promptedBranches.current.has(branch.id)) return;
-    promptedBranches.current.add(branch.id);
-    setFulfillmentPrompt(true);
+    if (needsFulfillment && !fulfillmentOpen && !basket.pending) setFulfillmentPrompt(true);
   }
 
   async function quickAdd(item: Product) {
@@ -543,8 +574,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     }
     adding.current = true;
     setAddingProduct(true);
-    const firstRegular = !basket.draft.lines.some(line => !line.stars && line.quantity > 0);
-    try {if (await basket.addProduct(item, {}) && firstRegular) promptForFulfillment();}
+    try {if (await basket.addProduct(item, {})) promptForFulfillment();}
     finally {adding.current = false; setAddingProduct(false);}
   }
 
@@ -557,44 +587,101 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
       return;
     }
     const editable = [...lines].reverse().find(line => line.quantity > 0);
-    if (editable) await basket.setQuantity(editable, editable.quantity - 1);
+    if (editable) {
+      await basket.setQuantity(editable, editable.quantity - 1);
+      promptForFulfillment();
+    }
+  }
+
+  function openBranchPicker() {
+    branchSheetOffset.setValue(windowHeight);
+    setBranchOpen(true);
+  }
+
+  function animateBranchPicker(open: boolean) {
+    Animated.timing(branchSheetOffset, {
+      toValue: open ? 0 : windowHeight,
+      duration: open ? 260 : 200,
+      easing: open ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    }).start(({finished}) => {if (finished && !open) setBranchOpen(false);});
   }
 
   const branchName = branch?.name ?? 'Выберите филиал';
+  const profileScreen = tab === 'profile' || tab === 'bonus';
+  const profileHomeOpen = tab === 'profile' && !profileSection && !orderMode;
+  const profileSettingsOpen = tab === 'profile' && profileSection === 'settings';
+  const closeInHeader = profileHomeOpen || profileSettingsOpen;
+  const backLabel = profileHomeOpen ? 'Закрыть профиль' : profileSettingsOpen ? 'Закрыть настройки'
+    : tab === 'basket' && checkoutOpen ? 'Вернуться в корзину'
+    : (tab === 'profile' && (profileSection || orderMode)) || (tab === 'bonus' && bonusFromProfile)
+      ? 'Назад' : 'Вернуться в меню';
+  const savedChoice = fulfillment.confirmed?.branchId === branch?.id ? fulfillment.confirmed : null;
+  const showCartButton = tab === 'menu' && (basket.quantity > 0 || !!basket.pending);
+  const cartTotal = basket.draft.cart?.total_amount ??
+    basket.draft.lines.reduce((sum, line) => sum + (line.stars ? 0 : line.price * line.quantity), 0);
+  const openFulfillment = (mode?: 'delivery' | 'pickup') => {
+    if (savedChoice?.address && savedChoice.address !== fulfillment.address) {
+      fulfillment.selectAddress(savedChoice.address);
+    }
+    setFulfillmentMode(mode ?? savedChoice?.mode);
+    setFulfillmentOpen(true);
+  };
   return (
-    <SafeAreaView style={styles.screen}>
+    <SafeAreaView edges={['left', 'right', 'bottom']} style={styles.screen}>
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} />
-      <View style={styles.top}>
+      <SafeAreaView edges={['top']} style={[styles.top, profileScreen && styles.profileBackdrop]}>
         <View style={styles.topRow}>
-            {theme.logo ? (
-              <Image
-                accessibilityLabel={theme.name}
-                source={{uri: theme.logo}}
-                resizeMode="contain"
-                style={styles.logo}
-                onError={() =>
-                  setTheme(
-                    fallbackTheme.current.logo === theme.logo
-                      ? {name: config.displayName || 'Delivest', color: config.primary, logo: '', dark: false}
-                      : fallbackTheme.current,
-                  )
-                }
-              />
-            ) : (
-              <Image accessibilityLabel={theme.name} source={{uri: 'stage_icon'}} style={styles.logo} />
-            )}
+          {tab === 'menu' ? (
+            <View style={styles.headerSide}>
+              <Image accessible accessibilityLabel={theme.name} source={storefrontIcons.brand}
+                resizeMode="contain" style={styles.headerIcon} />
+            </View>
+          ) : (
+            <Pressable accessibilityRole="button" accessibilityLabel={backLabel}
+              onPress={goBack} style={styles.headerSide}>
+              {closeInHeader ? <Text style={styles.headerClose}>×</Text>
+                : <View style={[styles.backChevron, {borderColor: color}]} />}
+            </Pressable>
+          )}
+          {profileScreen ? (
+            <View style={styles.profileHeaderCenter}>
+              {profileSettingsOpen ? <Text accessibilityRole="header" style={styles.profileHeaderTitle}>Настройки</Text> : null}
+            </View>
+          ) : (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Выбрать филиал. ${branchName}`}
               accessibilityState={{expanded: branchOpen}}
-              onPress={() => setBranchOpen(true)}
+              onPress={openBranchPicker}
               style={styles.branchButton}
             >
               <Text numberOfLines={1} style={[styles.branchName, {color}]}>{branchName}</Text>
               <View style={[styles.branchChevron, {borderColor: color}]} />
             </Pressable>
+          )}
+          {profileHomeOpen ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Настройки"
+              onPress={() => setProfileSection('settings')} style={styles.headerProfile}>
+              <View style={styles.settingsIcon}>
+                <View style={styles.settingsIconRow}>
+                  <View style={styles.settingsIconTrack} />
+                  <View style={[styles.settingsIconKnob, styles.settingsIconKnobLeft]} />
+                </View>
+                <View style={styles.settingsIconRow}>
+                  <View style={styles.settingsIconTrack} />
+                  <View style={[styles.settingsIconKnob, styles.settingsIconKnobRight]} />
+                </View>
+              </View>
+            </Pressable>
+          ) : profileScreen ? <View style={styles.headerSide} /> : (
+            <Pressable accessibilityRole="button" accessibilityLabel="Профиль"
+              onPress={showProfile} style={styles.headerProfile}>
+              <Image source={storefrontIcons.profile} style={[styles.profileIcon, {tintColor: color}]} />
+            </Pressable>
+          )}
         </View>
-      </View>
+      </SafeAreaView>
       {tab === 'menu' ? (
         <>
           {loading && !snapshot ? (
@@ -622,7 +709,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
             <ScrollView
               ref={menuScroll}
               showsVerticalScrollIndicator={false}
-              stickyHeaderIndices={categories.length ? [stories.length ? 1 : 0] : []}
+              stickyHeaderIndices={[1]}
               onLayout={event => {viewportHeight.current = event.nativeEvent.layout.height;}}
               onContentSizeChange={(_width, height) => {menuHeight.current = height;}}
               onScrollBeginDrag={() => {activeTap.current = null;}}
@@ -645,50 +732,69 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
               }}
               scrollEventThrottle={32}
             >
-              {stories.length > 0 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  snapToInterval={156}
-                  decelerationRate="fast"
-                  style={styles.storyStrip}
-                  contentContainerStyle={styles.stories}
-                >
-                  {stories.map((story, index) => (
-                      <Pressable
-                        key={story.id}
-                        style={styles.story}
-                        accessibilityRole="button"
-                        accessibilityLabel={story.text ?? 'История'}
-                        onPress={() => setStoryIndex(index)}
-                      >
-                        <StoryArtwork url={story.photo_url} apiUrl={config.apiUrl} title={story.text} styles={styles} />
-                      </Pressable>
-                    ))}
-                </ScrollView>
-              ) : null}
-              {categories.length ? (
-                <View style={styles.categoryBarShell} onLayout={event => {categoryBarHeight.current = event.nativeEvent.layout.height;}}>
-                  <View style={styles.categoryBar}>
-                    <ScrollView ref={categoryScroll} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categories}>
-                      {categories.map((category) => (
+              <View style={styles.storefrontTop}>
+                {fulfillment.branchNotice ? <ClosedNotice notice={fulfillment.branchNotice} theme={theme} /> : null}
+                {stories.length > 0 ? (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    snapToInterval={156}
+                    decelerationRate="fast"
+                    style={styles.storyStrip}
+                    contentContainerStyle={styles.stories}
+                  >
+                    {stories.map((story, index) => (
                         <Pressable
-                          key={category.id}
+                          key={story.id}
+                          style={styles.story}
                           accessibilityRole="button"
-                          accessibilityState={{selected: categoryId === category.id}}
-                          onLayout={event => {chipOffsets.current[category.id] = {x: event.nativeEvent.layout.x, width: event.nativeEvent.layout.width};}}
-                          onPress={() => scrollToCategory(category.id)}
-                          style={[styles.chip, categoryId === category.id && {backgroundColor: color}]}
+                          accessibilityLabel={story.text ?? 'История'}
+                          onPress={() => setStoryIndex(index)}
                         >
-                          <Text style={[styles.chipText, categoryId === category.id && styles.chipTextActive]}>
-                            {category.name}
-                          </Text>
+                          <StoryArtwork url={story.photo_url} apiUrl={config.apiUrl} title={story.text} styles={styles} />
                         </Pressable>
                       ))}
-                    </ScrollView>
-                  </View>
+                  </ScrollView>
+                ) : null}
+                {savedChoice && branch ? (
+                  <FulfillmentNotice choice={savedChoice} branch={branch} theme={theme} onPress={() => openFulfillment()} />
+                ) : null}
+                <StageFiveOrders api={api} config={config} branches={knownBranches} orderId={null} visible storefront
+                  mode="active" onOpenOrder={onOrder} color={color} dark={theme.dark} />
+              </View>
+              <View style={styles.categoryBarShell} onLayout={event => {categoryBarHeight.current = event.nativeEvent.layout.height;}}>
+                <View style={styles.categoryBar}>
+                  <ScrollView ref={categoryScroll} horizontal showsHorizontalScrollIndicator={false}
+                    style={styles.categoryViewport} contentContainerStyle={styles.categories}>
+                    <Pressable accessibilityRole="button" accessibilityLabel="Бонусы" onPress={showLoyalty}
+                      style={[styles.chip, styles.bonusChip, {
+                        borderColor: color + '29',
+                        boxShadow: `0px 3px 10px ${color}26, inset 0px 1px 0px #FFFFFFD9, inset 0px -1px 2px ${color}16`,
+                      }]}>
+                      <View pointerEvents="none" style={styles.bonusShadeFrame}>
+                        <Image source={storefrontIcons.bonusShade} resizeMode="stretch"
+                          style={[styles.bonusShade, {tintColor: color}]} />
+                      </View>
+                      <Image source={storefrontIcons.bonusStar} style={[styles.bonusStar, {tintColor: color}]} />
+                      <Text style={[styles.chipText, styles.bonusLabel, {color}]}>Бонусы</Text>
+                    </Pressable>
+                    {categories.map((category) => (
+                      <Pressable
+                        key={category.id}
+                        accessibilityRole="button"
+                        accessibilityState={{selected: activeCategoryId === category.id}}
+                        onLayout={event => {chipOffsets.current[category.id] = event.nativeEvent.layout.x;}}
+                        onPress={() => scrollToCategory(category.id)}
+                        style={[styles.chip, activeCategoryId === category.id && {backgroundColor: color}]}
+                      >
+                        <Text style={[styles.chipText, activeCategoryId === category.id && styles.activeChipText]}>
+                          {category.name}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
                 </View>
-              ) : null}
+              </View>
               {categories.map((category) => (
                 <View key={category.id} onLayout={(event: LayoutChangeEvent) => {sectionOffsets.current[category.id] = event.nativeEvent.layout.y;}}>
                   <CategoryBlock category={category} apiUrl={config.apiUrl} color={color} styles={styles}
@@ -715,67 +821,62 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
                 </Pressable>
               ) : null}
               {!!basket.error && <Text style={styles.cartError}>{basket.error}</Text>}
-              <View style={styles.footerSpace} />
+              <View style={showCartButton ? styles.cartFooterSpace : styles.footerSpace} />
             </ScrollView>
           ) : null}
         </>
       ) : tab === 'basket' ? (
-        <StageFiveCartPanel promoTarget={promoTarget} basket={basket} branch={branch} fulfillment={fulfillment} color={color}
-          dark={theme.dark} apiUrl={config.apiUrl} onContinueShopping={() => setTab('menu')}
-          onChooseFulfillment={() => {setFulfillmentMode(undefined); setFulfillmentOpen(true);}} />
-      ) : tab === 'profile' && profileSection ? (
-        <ProfileSectionPanel api={api} theme={theme} section={profileSection} push={push}
-          onNavigate={setProfileSection} onBack={closeProfileSection} onOrders={() => showOrders('history')}
-          onLoyalty={showLoyalty} supportPhone={orderMode ? orderSupportPhone : branch?.branch_info?.phone_number} />
-      ) : tab === 'profile' && orderMode ? (
-        <View style={styles.orderContent}>
-          <Pressable accessibilityRole="button" onPress={() => {setOrderMode(null); setOrderId(null);}}>
-            <Text style={[styles.orderBack, {color}]}>‹ Профиль</Text>
-          </Pressable>
-          <StageFiveOrders api={api} config={config} branches={knownBranches} orderId={orderId}
-            visible mode={orderMode} onOpenOrder={setOrderId} onCloseOrder={() => setOrderId(null)}
-            returnedOrderId={returnedOrderId} initialPaymentUrl={initialPayment?.id === orderId ? initialPayment.url : null}
-            onOrderRead={(id) => void basket.acknowledgeReceipt(id)}
-            onShowHistory={() => showOrders('history')} onRepeat={repeatOrder}
-            onSupport={order => {
-              const orderBranch = order ? knownBranches.find(item => item.id === order.branch_id) : branch;
-              setOrderSupportPhone(orderBranch?.branch_info?.phone_number ?? null);
-              setProfileSection('support');
-            }} color={color} dark={theme.dark} />
-        </View>
-      ) : tab === 'profile' ? (
-        <ProfileHome api={api} theme={theme} branchId={branchId} onNavigate={setProfileSection}
-          onOrders={showOrders} onLoyalty={showLoyalty} onLogout={onLogout} />
-      ) : branchId ? (
-        <ProfileLoyalty key={branchId} api={api} theme={theme} branchId={branchId} />
+        <StageFiveCartPanel api={api} promoTarget={promoTarget} basket={basket} branch={branch} fulfillment={fulfillment} color={color}
+          dark={theme.dark} apiUrl={config.apiUrl} onContinueShopping={showMenu}
+          categories={categories} onOpenRecommendation={openProduct} onAddRecommendation={quickAdd}
+          onChooseFulfillment={openFulfillment} onOrderInteraction={promptForFulfillment}
+          checkoutOpen={checkoutOpen} onCheckout={() => {setCheckoutOpen(true); promptForFulfillment();}}
+          onEditLine={line => {const item = cartProduct(line); if (item) openProduct(item, line);}}
+          canEditLine={line => !!cartProduct(line)} />
       ) : (
-        <View style={styles.center}>
-          <Text style={styles.muted}>Выберите филиал, чтобы посмотреть бонусы.</Text>
+        <View style={[styles.profileBackdrop, styles.profileBody]}>
+          <View style={styles.profileSurface}>
+            {tab === 'profile' && profileSection ? (
+              <ProfileSectionPanel api={api} theme={theme} section={profileSection} push={push}
+                onNavigate={setProfileSection} onLogout={onLogout}
+                supportPhone={orderMode ? orderSupportPhone : branch?.branch_info?.phone_number} />
+            ) : tab === 'profile' && orderMode ? (
+              <StageFiveOrders api={api} config={config} branches={knownBranches} orderId={orderId}
+                visible mode={orderMode} onOpenOrder={setOrderId}
+                returnedOrderId={returnedOrderId} initialPaymentUrl={initialPayment?.id === orderId ? initialPayment.url : null}
+                onOrderRead={(id) => void basket.acknowledgeReceipt(id)}
+                onShowHistory={() => showOrders('history')} onRepeat={repeatOrder}
+                onSupport={order => {
+                  const orderBranch = order ? knownBranches.find(item => item.id === order.branch_id) : branch;
+                  setOrderSupportPhone(orderBranch?.branch_info?.phone_number ?? null);
+                  setProfileSection('support');
+                }} color={color} dark={theme.dark} />
+            ) : tab === 'profile' ? (
+              <ProfileHome api={api} theme={theme} branchId={branchId} branchInfo={branch?.branch_info} onNavigate={setProfileSection}
+                onOrders={showOrders} onLoyalty={showLoyalty} />
+            ) : branchId ? (
+              <ProfileLoyalty key={branchId} api={api} theme={theme} branchId={branchId} />
+            ) : (
+              <View style={styles.center}>
+                <Text style={styles.muted}>Выберите филиал, чтобы посмотреть бонусы.</Text>
+              </View>
+            )}
+          </View>
         </View>
       )}
-      <View accessibilityRole="tablist" style={styles.navigation}>
-        {tabs.map((item) => (
-          <Pressable
-            key={item.id}
-            accessibilityRole="tab"
-            accessibilityState={{selected: tab === item.id}}
-            onPress={() => {setOrderMode(null); setOrderId(null); setProfileSection(null); setTab(item.id);}}
-            style={styles.tab}
-          >
-            <Image
-              source={item.icon}
-              style={[styles.tabIcon, {tintColor: tab === item.id ? color : '#756F72'}]}
-            />
-            <Text style={[styles.tabLabel, {color: tab === item.id ? color : '#756F72'}]}>
-              {item.label}{item.id === 'basket' && basket.quantity > 0 ? ` · ${basket.quantity}` : ''}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
-      <Modal visible={branchOpen} transparent animationType="slide" onRequestClose={() => setBranchOpen(false)}>
+      {showCartButton ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={basket.quantity ? `Корзина, ${money(cartTotal)}` : 'Корзина'}
+          onPress={() => setTab('basket')}
+          style={[styles.floatingCart, {backgroundColor: color, bottom: bottomInset + storefrontInset}]}>
+          <Image source={storefrontIcons.basket} style={styles.cartIcon} />
+          {basket.quantity > 0 ? <Text style={styles.cartPrice}>{money(cartTotal)}</Text> : null}
+        </Pressable>
+      ) : null}
+      <Modal visible={branchOpen} transparent animationType="none"
+        onShow={() => animateBranchPicker(true)} onRequestClose={() => animateBranchPicker(false)}>
         <View style={styles.modalScrim}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setBranchOpen(false)} accessibilityLabel="Закрыть список филиалов" />
-          <SafeAreaView style={styles.branchSheet} edges={['bottom']}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => animateBranchPicker(false)} accessibilityLabel="Закрыть список филиалов" />
+          <AnimatedSafeAreaView style={[styles.branchSheet, {transform: [{translateY: branchSheetOffset}]}]} edges={['bottom']}>
             <View style={styles.grab} />
             <Text accessibilityRole="header" style={styles.sheetTitle}>Выберите филиал</Text>
             <ScrollView>
@@ -783,15 +884,15 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
                 <Pressable key={item.id} accessibilityRole="button"
                   accessibilityState={{selected: item.id === branchId}}
                   accessibilityLabel={`${item.name}${item.branch_info?.address ? `, ${item.branch_info.address}` : ''}`}
-                  onPress={() => {chooseBranchId(item.id); setBranchOpen(false);}}
+                  onPress={() => {chooseBranchId(item.id); animateBranchPicker(false);}}
                   style={styles.branchRow}>
                   <View><Text style={styles.branchRowName}>{item.name}</Text>
                     {!!item.branch_info?.address && <Text style={styles.muted}>{item.branch_info.address}</Text>}</View>
-                  {item.id === branchId && <Text style={{color}}>✓</Text>}
+                  {item.id === branchId && <CheckIcon color={color} />}
                 </Pressable>
               ))}
             </ScrollView>
-          </SafeAreaView>
+          </AnimatedSafeAreaView>
         </View>
       </Modal>
       {fulfillmentOpen ? (
@@ -809,32 +910,30 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
         products={products} onClose={() => setStoryIndex(null)} onProduct={openProduct} />}
       <Modal visible={fulfillmentPrompt} transparent animationType="fade" onRequestClose={() => setFulfillmentPrompt(false)}>
         <View style={styles.promptScrim}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setFulfillmentPrompt(false)} accessibilityLabel="Закрыть выбор получения" />
           <View style={styles.promptBox}>
-            <Text style={styles.sheetTitle}>Какой у вас адрес?</Text>
-            <Pressable accessibilityRole="button" style={[styles.promptAction, {backgroundColor: color}]}
+            <Text style={styles.sheetTitle}>Как хотите получить заказ?</Text>
+            {fulfillment.methods.includes('delivery') ? <Pressable accessibilityRole="button" style={[styles.promptAction, {backgroundColor: color}]}
               onPress={() => {setFulfillmentPrompt(false); setFulfillmentMode('delivery'); setFulfillmentOpen(true);}}>
               <Text style={styles.promptActionText}>Указать адрес доставки</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" style={[styles.promptAction, {backgroundColor: color}]}
+            </Pressable> : null}
+            {fulfillment.methods.includes('pickup') ? <Pressable accessibilityRole="button" style={[styles.promptAction, {backgroundColor: color}]}
               onPress={() => {setFulfillmentPrompt(false); setFulfillmentMode('pickup'); setFulfillmentOpen(true);}}>
               <Text style={styles.promptActionText}>Заберу самостоятельно</Text>
-            </Pressable>
+            </Pressable> : null}
           </View>
         </View>
       </Modal>
-      <Modal visible={!!product} transparent animationType="slide" onRequestClose={() => setProductId(null)}>
-        <View style={styles.modalScrim}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setProductId(null)}
-            accessibilityLabel="Закрыть блюдо"
-          />
-          {product ? (
+      <Modal visible={!!product} transparent animationType="fade" onRequestClose={closeProduct}>
+        {product ? (
+          <ProductSheet key={product.id} style={styles.productModal} onProductSheetDismiss={closeProduct}>
+            <Pressable collapsable={false} style={[StyleSheet.absoluteFill, styles.modalScrim]}
+              onPress={closeProduct} accessibilityLabel="Закрыть блюдо" />
             <SafeAreaView style={styles.productSheet} edges={['bottom']}>
-              <View collapsable={false} pointerEvents="box-only" style={styles.productHandle} {...productPan.panHandlers}>
+              <View style={styles.productHandle}>
                 <View style={[styles.grab, styles.productGrab]} />
               </View>
-              <ScrollView contentContainerStyle={styles.productContent} showsVerticalScrollIndicator={false}>
+              <ScrollView contentContainerStyle={styles.productContent} showsVerticalScrollIndicator={false} overScrollMode="never">
                 <Photo
                   url={product.photo_url}
                   apiUrl={config.apiUrl}
@@ -948,15 +1047,16 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
                   style={[{backgroundColor: color, borderRadius: 28}, productActionDisabled && styles.disabled]}>
                   <Text style={styles.configuredPrice}>
                     {basket.pending ? 'Восстановить заказ'
-                      : addingProduct ? 'Добавляем…' : `В корзину · ${money(configuredPrice(product, selection))}`}
+                      : addingProduct ? (editingLine ? 'Сохраняем…' : 'Добавляем…')
+                        : `${editingLine ? 'Сохранить изменения' : 'В корзину'} · ${money(configuredPrice(product, selection))}`}
                   </Text>
                 </Pressable>
                 {!valid && !basket.pending && <Text style={styles.checkoutNotice}>Выберите обязательные варианты</Text>}
                 {!!basket.error && <Text style={styles.cartError}>{basket.error}</Text>}
               </View>
             </SafeAreaView>
-          ) : null}
-        </View>
+          </ProductSheet>
+        ) : null}
       </Modal>
     </SafeAreaView>
   );
@@ -1043,30 +1143,51 @@ function createStyles(dark: boolean) {
   const border = dark ? '#473B40' : '#EEE8EA';
   return StyleSheet.create({
     screen: {flex: 1, backgroundColor: surface},
-    top: {paddingHorizontal: 16, height: 60, justifyContent: 'center', backgroundColor: dark ? surface : '#E5E7EB'},
-    topRow: {flexDirection: 'row', alignItems: 'center', gap: 12},
-    logo: {width: 32, height: 32},
-    branchButton: {flex: 1, minWidth: 0, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 5},
-    branchName: {fontSize: 14, fontWeight: '600', flexShrink: 1},
-    branchChevron: {width: 8, height: 8, marginLeft: 4, marginTop: -4, borderBottomWidth: 2, borderRightWidth: 2, transform: [{rotate: '45deg'}]},
-    navigation: {flexDirection: 'row', borderTopWidth: 1, borderTopColor: border},
-    tab: {flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 54, gap: 3},
-    tabIcon: {width: 23, height: 23},
-    tabLabel: {fontSize: 12, fontWeight: '600'},
+    top: {paddingHorizontal: storefrontInset, backgroundColor: dark ? surface : '#E5E7EB'},
+    topRow: {height: 48, flexDirection: 'row', alignItems: 'center', gap: 8},
+    headerSide: {width: 44, height: 44, justifyContent: 'center'},
+    headerProfile: {width: 44, height: 44, alignItems: 'flex-end', justifyContent: 'center'},
+    headerClose: {color: text, fontSize: 31, lineHeight: 34, marginLeft: 3},
+    settingsIcon: {width: 22, height: 22, marginRight: 3, justifyContent: 'center', gap: 3},
+    settingsIconRow: {height: 8, justifyContent: 'center'},
+    settingsIconTrack: {height: 2, borderRadius: 1, backgroundColor: text},
+    settingsIconKnob: {position: 'absolute', width: 8, height: 8, borderRadius: 4, borderWidth: 2,
+      borderColor: text, backgroundColor: dark ? raised : '#E5E7EB'},
+    settingsIconKnobLeft: {left: 4},
+    settingsIconKnobRight: {right: 4},
+    profileHeaderCenter: {flex: 1, alignItems: 'center'},
+    profileHeaderTitle: {fontSize: 19, fontWeight: '800', color: text},
+    headerIcon: {width: 32, height: 32},
+    profileIcon: {width: 26, height: 26},
+    backChevron: {width: 11, height: 11, marginLeft: 6, borderBottomWidth: 2, borderLeftWidth: 2, transform: [{rotate: '45deg'}]},
+    branchButton: {flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5},
+    branchName: {fontSize: 18, fontWeight: '800', flexShrink: 1},
+    branchChevron: {width: 8, height: 8, marginLeft: 4, borderBottomWidth: 2, borderRightWidth: 2, transform: [{rotate: '45deg'}]},
+    floatingCart: {position: 'absolute', right: 24, minWidth: 60, height: 60, paddingHorizontal: 24, borderRadius: 30,
+      flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, elevation: 5},
+    cartIcon: {width: 32, height: 32, resizeMode: 'contain'},
+    cartPrice: {fontSize: 18, fontWeight: '800', color: '#FFFFFF', fontVariant: ['tabular-nums']},
+    storefrontTop: {backgroundColor: dark ? surface : '#E5E7EB'},
     storyStrip: {backgroundColor: dark ? surface : '#E5E7EB'},
-    stories: {paddingLeft: 21, paddingRight: 21, paddingTop: 8, paddingBottom: 24, gap: 12},
+    stories: {paddingHorizontal: storefrontInset, paddingTop: 8, paddingBottom: 24, gap: 12},
     story: {width: 144, height: 192, borderRadius: 24, overflow: 'hidden', justifyContent: 'center', backgroundColor: raised},
     storyBackdrop: {position: 'absolute', width: '100%', height: '100%'},
     storyForeground: {width: '100%', height: '100%'},
     storyFallback: {color: text, fontSize: 18, fontWeight: '700', textAlign: 'center', padding: 12},
     categoryBarShell: {backgroundColor: dark ? surface : '#E5E7EB'},
-    categoryBar: {backgroundColor: surface, borderTopLeftRadius: 32, borderTopRightRadius: 32, minHeight: 72, justifyContent: 'center'},
-    categories: {paddingHorizontal: 16, gap: 8, alignItems: 'center', minHeight: 72},
-    chip: {paddingHorizontal: 16, minHeight: 44, justifyContent: 'center', borderRadius: 32},
+    categoryBar: {backgroundColor: surface, borderTopLeftRadius: 32, borderTopRightRadius: 32, minHeight: 72, justifyContent: 'center', overflow: 'hidden'},
+    categoryViewport: {overflow: 'hidden'},
+    categories: {paddingHorizontal: storefrontInset, gap: 8, alignItems: 'center', minHeight: 72},
+    chip: {paddingHorizontal: 15, minHeight: 44, justifyContent: 'center', borderRadius: 22, borderWidth: 1, borderColor: 'transparent'},
+    activeChipText: {color: '#FFFFFF'},
+    bonusChip: {flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: dark ? '#302129' : '#FFFEFE'},
+    bonusStar: {width: 20, height: 20, resizeMode: 'contain'},
+    bonusShadeFrame: {...StyleSheet.absoluteFill, borderRadius: 22, overflow: 'hidden'},
+    bonusShade: {width: '100%', height: '100%'},
+    bonusLabel: {fontWeight: '800'},
     chipText: {fontSize: 14, fontWeight: '700', color: muted},
-    chipTextActive: {color: '#FFFFFF'},
     categoryBlock: {paddingHorizontal: 8, paddingTop: 16, backgroundColor: surface},
-    categoryTitle: {fontSize: 30, fontWeight: '800', color: text, marginBottom: 8, marginLeft: 8},
+    categoryTitle: {fontSize: 30, fontWeight: '800', color: text, marginBottom: 8, marginLeft: storefrontInset - 8},
     grid: {flexDirection: 'row', flexWrap: 'wrap', columnGap: 4, rowGap: 4},
     card: {width: '49%', padding: 8, borderRadius: 32, backgroundColor: surface, alignItems: 'center'},
     cardOpen: {width: '100%', alignItems: 'center'},
@@ -1082,9 +1203,11 @@ function createStyles(dark: boolean) {
     fullImage: {width: '100%', height: '100%'},
     photoFallback: {backgroundColor: raised, alignItems: 'center', justifyContent: 'center'},
     footerSpace: {height: 40},
+    cartFooterSpace: {height: 86},
     center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14},
-    orderContent: {flex: 1},
-    orderBack: {paddingHorizontal: 20, paddingVertical: 12, fontWeight: '700'},
+    profileBackdrop: {backgroundColor: dark ? raised : '#E5E7EB'},
+    profileBody: {flex: 1},
+    profileSurface: {flex: 1, backgroundColor: surface, borderTopLeftRadius: 32, borderTopRightRadius: 32, overflow: 'hidden'},
     muted: {color: muted, fontSize: 14, lineHeight: 21},
     empty: {padding: 25, alignItems: 'center', gap: 9},
     emptyTitle: {fontSize: 19, fontWeight: '700', color: text, textAlign: 'center'},
@@ -1125,6 +1248,7 @@ function createStyles(dark: boolean) {
       borderBottomColor: border,
     },
     branchRowName: {fontSize: 17, fontWeight: '700', color: text},
+    productModal: {flex: 1, justifyContent: 'flex-end'},
     productSheet: {
       height: '94%',
       backgroundColor: surface,
@@ -1134,7 +1258,7 @@ function createStyles(dark: boolean) {
     productHandle: {height: 36, justifyContent: 'center'},
     productGrab: {marginTop: 0, marginBottom: 0},
     productContent: {paddingHorizontal: 17, paddingBottom: 28},
-    productPhoto: {width: '100%', height: 214, marginTop: 22, marginBottom: 14, backgroundColor: surface},
+    productPhoto: {width: '100%', height: 214, marginTop: 8, marginBottom: 14, backgroundColor: surface},
     productTitle: {fontSize: 27, fontWeight: '800', color: text},
     description: {fontSize: 15, lineHeight: 23, color: muted, marginTop: 9},
     optionGroup: {marginTop: 18},
@@ -1169,8 +1293,6 @@ function createStyles(dark: boolean) {
       paddingHorizontal: 17,
       paddingTop: 14,
       paddingBottom: 10,
-      borderTopWidth: 1,
-      borderTopColor: border,
       backgroundColor: surface,
     },
     configuredPrice: {

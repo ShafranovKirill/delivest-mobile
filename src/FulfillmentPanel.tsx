@@ -1,21 +1,26 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Image,
   Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
-  TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import {SafeAreaView} from 'react-native-safe-area-context';
+import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {DeliveryMap} from './DeliveryMap';
+import {AddressDetails, AddressField, type AddressDetailsValues} from './DeliveryAddressFields';
 import type {useFulfillment} from './useFulfillment';
 import {money, type Branch} from './storefront';
 import {branchHoursToday} from './orderTime';
-import {fulfillmentMethods} from './fulfillment';
+import {formatDeliveryAddress, fulfillmentMethods, splitStreetLine, type Address, type DeliveryQuote} from './fulfillment';
+import {phoneDisplay, telephoneLink} from './profile';
 
 type Fulfillment = ReturnType<typeof useFulfillment>;
 type CustomerMode = Fulfillment['mode'];
@@ -28,35 +33,18 @@ type Props = {
   onClose: () => void;
   initialMode?: CustomerMode;
 };
-type Details = {entrance: string; intercom: string; floor: string; apartment: string};
 const emptyDetails = {entrance: '', intercom: '', floor: '', apartment: ''};
 
-function AddressField({label, value, onChangeText, onBlur, detail, styles}: {
-  label: string;
-  value: string;
-  onChangeText: (value: string) => void;
-  onBlur?: () => void;
-  detail?: boolean;
-  styles: ReturnType<typeof createStyles>;
-}) {
-  const [focused, setFocused] = useState(false);
-  const floating = focused || value.length > 0;
-  return (
-    <View style={[styles.fieldShell, detail && styles.detailField, focused && styles.fieldFocused]}>
-      {floating ? <Text style={styles.fieldLabel}>{label}</Text> : null}
-      <TextInput
-        accessibilityLabel={label}
-        placeholder={floating ? undefined : label}
-        placeholderTextColor={styles.hint.color}
-        style={[styles.addressInput, floating && styles.addressInputFloating]}
-        value={value}
-        autoCorrect={false}
-        onChangeText={onChangeText}
-        onFocus={() => setFocused(true)}
-        onBlur={() => {setFocused(false); onBlur?.();}}
-      />
-    </View>
-  );
+function coordinates(branch?: Branch) {
+  const {latitude, longitude} = branch?.branch_info ?? {};
+  return latitude != null && longitude != null ? {latitude, longitude} : null;
+}
+
+function hoursLabel(branch: Branch) {
+  const hours = branchHoursToday(branch.branch_info);
+  if (!hours) return null;
+  if (!hours.enabled) return 'Сегодня закрыто';
+  return `Сегодня ${(hours.open ?? '00:00').slice(0, 5)}–${(hours.close ?? '24:00').slice(0, 5)}`;
 }
 
 const methodLabels = {
@@ -64,7 +52,35 @@ const methodLabels = {
   pickup: 'Самовывоз',
 } as const;
 
+function DeliveryQuoteCaption({quote, hint, suggestionError, color, onRetry, styles}: {
+  quote: DeliveryQuote | null;
+  hint: string | null;
+  suggestionError?: string;
+  color: string;
+  onRetry?: () => void;
+  styles: ReturnType<typeof createStyles>;
+}) {
+  const pricedQuote = !hint && quote?.price != null && (quote.status === 'ok' || quote.status === 'below_minimum') ? quote : null;
+  if (!hint && !pricedQuote && !suggestionError) return null;
+  return (
+    <View accessibilityLiveRegion="polite" style={styles.quoteCaption}>
+      {pricedQuote ? <>
+        <Text style={styles.captionText}>Стоимость доставки</Text>
+        <Text style={[styles.captionAmount, {color}]}>{pricedQuote.price ? money(pricedQuote.price) : 'Бесплатно'}</Text>
+        {pricedQuote.status === 'below_minimum' && pricedQuote.min_order != null ?
+          <Text style={styles.captionText}>Минимальная сумма — {money(pricedQuote.min_order)}</Text> : null}
+      </> : null}
+      {hint ? <Text style={styles.captionText}>{hint}</Text> : null}
+      {suggestionError && !hint ? <Text style={styles.captionText}>{suggestionError}</Text> : null}
+      {onRetry ? <Pressable accessibilityRole="button" onPress={onRetry} style={styles.captionRetry}>
+        <Text style={[styles.captionText, {color, textDecorationLine: 'underline'}]}>Повторить</Text>
+      </Pressable> : null}
+    </View>
+  );
+}
+
 export function FulfillmentPanel({branch, branches, fulfillment, color, dark, onClose, initialMode}: Props) {
+  const [headerHeight, setHeaderHeight] = useState(0);
   const {
     mode,
     methods,
@@ -73,52 +89,52 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
     address,
     savedAddresses,
     quote,
-    time,
-    schedule,
     busy,
     error,
     changes,
-    mapAddress,
     requiresCoordinates,
     showCity,
     suggestionError,
-    confirmed,
     confirming,
+    locating,
     setMode,
     setQuery,
     selectAddress,
     selectPoint,
     loadSaved,
-    saveAddress,
-    setTime,
+    saveDeliveryAddress,
+    addressBookError,
+    clearAddressBookError,
+    savingAddress,
     refresh,
     confirm,
-    changeBranch,
   } = fulfillment;
   const styles = useMemo(() => createStyles(dark), [dark]);
-  const [details, setDetails] = useState<Details>(emptyDetails);
+  const [details, setDetails] = useState<AddressDetailsValues>(emptyDetails);
   const [city, setCity] = useState('');
   const [house, setHouse] = useState('');
-  const [savedOpen, setSavedOpen] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [day, chooseDay] = useState('');
-  const [clock, setClock] = useState('');
-  const [review, setReview] = useState(false);
-  const [timeOpen, setTimeOpen] = useState(false);
+  const [editor, setEditor] = useState<{id: string | null; previous: Address | null} | null>(null);
+  const [loadingAddresses, setLoadingAddresses] = useState(true);
+  const [addressReload, setAddressReload] = useState(0);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [mapZoom, setMapZoom] = useState(12);
   const initialModeApplied = useRef(false);
   const delivery = mode === 'delivery';
-  const showMap = delivery && mapAddress && !review;
-  const showTime = !delivery || timeOpen || !schedule.asap || schedule.paused;
   const addressPoint =
     address && address.latitude != null && address.longitude != null
       ? {latitude: address.latitude, longitude: address.longitude}
       : null;
-  const info = branch?.branch_info;
-  const branchPoint =
-    info?.latitude != null && info?.longitude != null
-      ? {latitude: info.latitude, longitude: info.longitude}
-      : null;
+  const {height: screenHeight} = useWindowDimensions();
+  const [previewBranchId, setPreviewBranchId] = useState<string | null>(null);
+  const pickupBranches = useMemo(() => branches.filter(item => item.is_active !== false &&
+    fulfillmentMethods(item).includes('pickup')), [branches]);
+  const previewBranch = pickupBranches.find(item => item.id === previewBranchId);
+  const pickupBranch = previewBranch ?? pickupBranches.find(item => item.id === branch?.id) ?? pickupBranches[0];
+  const pickupMarkers = useMemo(() => pickupBranches.flatMap(item => {
+    const point = coordinates(item);
+    return point ? [{...point, id: item.id}] : [];
+  }), [pickupBranches]);
+  const compactHeight = Math.round(screenHeight * (delivery && editor ? 0.61 : 0.46));
 
   useEffect(() => {
     if (initialModeApplied.current || !initialMode || !methods.length) return;
@@ -131,493 +147,326 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
     return () => {show.remove(); hide.remove();};
   }, []);
   useEffect(() => {
-    setDetails({
-      entrance: address?.entrance ?? '',
-      intercom: address?.intercom ?? '',
-      floor: address?.floor ?? '',
-      apartment: address?.apartment ?? '',
+    if (!delivery) return;
+    let current = true;
+    setLoadingAddresses(true);
+    void loadSaved().then(preferred => {
+      if (!current) return;
+      if (preferred) selectAddress(preferred);
+      else if (preferred === null) setQuery('');
+      setLoadingAddresses(false);
     });
-    setSaved(false);
+    return () => {current = false;};
+  }, [delivery, addressReload, loadSaved, selectAddress, setQuery, branch?.id]);
+
+  useEffect(() => {
     if (address?.city) setCity(address.city);
     if (address?.house) setHouse(address.house);
   }, [address]);
-  useEffect(() => {
-    if (!time) return;
-    chooseDay(time.slice(0, 10));
-    setClock(time.slice(11, 16));
-  }, [time]);
+  const deliveryHint = error || (requiresCoordinates
+    ? locating || busy ? 'Проверяем адрес…'
+      : quote?.status === 'outside_zones' ? 'Сюда не доставляем. Выберите другой адрес.'
+      : quote?.status === 'no_coordinates' ? 'Не удалось определить зону доставки. Проверьте адрес.'
+      : !addressPoint ? (editor && mapZoom < 15 ? 'Приблизьте карту, чтобы выбрать точку' : 'Выберите адрес на карте')
+      : !(address?.house || house.trim()) ? 'Укажите номер дома'
+      : !quote ? 'Проверяем адрес…' : null
+    : null);
+  const mapCaption = delivery && (editor || (!loadingAddresses && address?.id)) ? (
+    <DeliveryQuoteCaption
+      quote={quote}
+      hint={!editor && requiresCoordinates && !addressPoint
+        ? 'У этого адреса нет точки на карте. Уточните адрес.'
+        : deliveryHint}
+      suggestionError={editor ? suggestionError : undefined}
+      color={color}
+      onRetry={error && !busy ? () => void refresh() : undefined}
+      styles={styles}
+    />
+  ) : null;
+  const previewHours = previewBranch ? hoursLabel(previewBranch) : null;
+  const previewPhone = previewBranch?.branch_info?.phone_number;
+  const branchPoint = delivery ? coordinates(branch) :
+    coordinates(pickupBranch) ?? pickupMarkers[0] ?? null;
 
-  const selectedDay = schedule.days.find((item) => item.date === day);
-  const typedTime = day && /^\d{2}:\d{2}$/.test(clock) ? day + 'T' + clock + ':00' : null;
-  const timeInvalid = day !== '' && (!typedTime || !schedule.isAvailable(typedTime));
+  const manual = !requiresCoordinates ? splitStreetLine(query) : null;
   const deliveryDetails = {
     ...details,
     ...(showCity && city.trim() ? {city: city.trim()} : {}),
-    ...(requiresCoordinates && !address?.house && house.trim() ? {house: house.trim()} : {}),
+    ...(!address?.house && house.trim() ? {house: house.trim()} : {}),
   };
-  const displayClock = (minute: number) => new Date(minute * 60_000).toISOString().slice(11, 16);
-  const finishDisabled =
-    !methods.includes(mode) ||
-    busy ||
-    schedule.paused ||
-    (!day && !schedule.asap) ||
-    timeInvalid ||
-    (delivery &&
-      (!query.trim() ||
-        (requiresCoordinates && (!addressPoint || !(address?.house || house.trim())))));
+  const editorComplete = !!query.trim() && !!(address?.house || house.trim() || manual?.house) &&
+    (!showCity || !!city.trim()) && (!requiresCoordinates || !!addressPoint);
+  const finishDisabled = confirming || savingAddress ||
+    (delivery ? editor
+      ? !editorComplete || locating
+      : !branch || !methods.includes(mode) || loadingAddresses || !address?.id ||
+        (requiresCoordinates && (!addressPoint || !address.house || busy ||
+          quote?.status === 'outside_zones' || quote?.status === 'no_coordinates'))
+      : !previewBranch);
 
-  function updateDetails(field: keyof Details, value: string) {
-    setDetails((previous) => ({...previous, [field]: value}));
-    setSaved(false);
+  function editAddress(item: Address | null) {
+    clearAddressBookError();
+    setEditor({id: item?.id ?? null, previous: address});
+    setDetails(item ? {
+      entrance: item.entrance ?? '', intercom: item.intercom ?? '',
+      floor: item.floor ?? '', apartment: item.apartment ?? '',
+    } : emptyDetails);
+    setCity(item?.city ?? '');
+    setHouse(item?.house ?? '');
+    if (item) selectAddress(item);
+    else setQuery('');
   }
 
-  function chooseMethod(value: CustomerMode) {
-    setReview(false);
-    chooseDay('');
-    setClock('');
-    setTimeOpen(false);
-    setMode(value);
+  function cancelEditor() {
+    Keyboard.dismiss();
+    if (editor?.previous) selectAddress(editor.previous);
+    else setQuery('');
+    clearAddressBookError();
+    setEditor(null);
+  }
+
+  function closePicker() {
+    if (confirming || savingAddress) return;
+    if (delivery && editor) cancelEditor();
+    else onClose();
+  }
+
+  function updateDetails(field: keyof AddressDetailsValues, value: string) {
+    setDetails((previous) => ({...previous, [field]: value}));
   }
 
   async function submit() {
-    if (typedTime && typedTime !== time) {
-      setTime(typedTime);
+    Keyboard.dismiss();
+    if (delivery && editor) {
+      if (await saveDeliveryAddress(editor.id, deliveryDetails)) setEditor(null);
       return;
     }
-    const accepted = await confirm(delivery ? deliveryDetails : undefined);
-    if (accepted) setReview(true);
+    if (await confirm(undefined, previewBranch?.id)) onClose();
   }
 
   return (
-    <Modal
-      visible
-      transparent
-      animationType="slide"
-      onRequestClose={() => {
-        if (!confirming) onClose();
-      }}
-    >
-      <KeyboardAvoidingView style={styles.scrim} behavior="height">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Закрыть выбор получения"
-          disabled={confirming}
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-        />
-        <SafeAreaView
-          style={[styles.sheet, showMap && styles.fullSheet]}
-          edges={showMap ? ['top', 'bottom'] : ['bottom']}
-        >
-          {!showMap ? <View style={styles.handle} /> : null}
-          <View style={styles.header}>
-            {showMap ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Назад к витрине"
-                style={styles.close}
-                disabled={confirming}
-                onPress={onClose}
-              >
-                <View style={styles.backChevron} />
-              </Pressable>
-            ) : null}
-            <View style={styles.tabs}>
-              {methods.map((value) => {
-                const label = methodLabels[value];
-                const active = value === mode;
-                return (
-                  <Pressable
-                    key={value}
-                    accessibilityRole="tab"
-                    accessibilityState={{selected: active}}
-                    disabled={review || confirming}
-                    onPress={() => chooseMethod(value)}
-                    style={[styles.tab, active && {backgroundColor: color}]}
-                  >
-                    <Text style={[styles.actionText, active && styles.onAccent]}>{label}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-          {showMap ? (
+    <Modal visible animationType="slide" onRequestClose={closePicker} statusBarTranslucent>
+      <SafeAreaProvider>
+        <KeyboardAvoidingView style={styles.screen} behavior="height">
+          <StatusBar barStyle="dark-content" />
+          <SafeAreaView style={styles.screen} edges={['bottom']}>
             <DeliveryMap
-              point={addressPoint}
+              key={mode}
+              point={delivery ? addressPoint : previewBranch ? coordinates(previewBranch) : null}
               initialPoint={branchPoint}
-              onSelect={(point) => void selectPoint(point.latitude, point.longitude)}
+              onSelect={delivery && editor ? (point) => void selectPoint(point.latitude, point.longitude) : undefined}
               color={color}
-              height={keyboardOpen ? 110 : undefined}
-              onSavedAddresses={() => {
-                if (!savedOpen) void loadSaved();
-                setSavedOpen(!savedOpen);
-              }}
+              compact={keyboardOpen && delivery}
+              caption={mapCaption}
+              onZoomChange={delivery && editor ? setMapZoom : undefined}
+              savedAddress={delivery && !editor}
+              locked={delivery && !editor && !!address?.id}
+              pickupMarkers={delivery ? undefined : pickupMarkers}
+              selectedBranchId={delivery ? undefined : previewBranchId}
+              onSelectBranch={delivery ? undefined : setPreviewBranchId}
+              attributionTopInset={headerHeight}
             />
-          ) : null}
-          <View style={[styles.form, showMap && styles.floatingForm, showMap && keyboardOpen && styles.keyboardForm]}>
-            <ScrollView
-              style={[styles.scroll, showMap && keyboardOpen && styles.fullScroll]}
-              contentContainerStyle={styles.content}
-              keyboardShouldPersistTaps="handled"
-            >
-              {review ? (
-                <View style={styles.summary}>
-                  <Text accessibilityRole="header" style={styles.sectionTitle}>
-                    Условия подтверждены
-                  </Text>
-                  <Text style={styles.optionTitle}>
-                    {methodLabels[mode]} · {branch?.name}
-                  </Text>
-                  {confirmed?.address ? (
-                    <Text style={styles.hint}>{confirmed.address.label}</Text>
-                  ) : null}
-                  <Text style={styles.hint}>
-                    {confirmed?.time ? confirmed.time.slice(11, 16) : 'Как можно скорее'}
-                  </Text>
-                </View>
-              ) : (
-                <>
-                  {!methods.length ? (
-                    <Text style={styles.warning}>Получение заказов в этом филиале недоступно</Text>
-                  ) : null}
-                  {delivery ? (
-                    <>
-                      {showCity ? (
-                        <AddressField label="Город" value={city} onChangeText={setCity} styles={styles} />
-                      ) : null}
-                      <AddressField label="Улица, дом" value={query} onChangeText={setQuery} styles={styles} />
-                      {suggestionError ? <Text style={styles.hint}>{suggestionError}</Text> : null}
-                      {requiresCoordinates && addressPoint && !address?.house ? (
-                        <AddressField
-                          label="Номер дома"
-                          value={house}
-                          onChangeText={setHouse}
-                          styles={styles}
-                          onBlur={() => {
-                            if (address && house.trim())
-                              void selectAddress({...address, house: house.trim()});
-                          }}
-                        />
-                      ) : null}
-                      {suggestions.map((item, index) => (
-                        <Pressable
-                          accessibilityRole="button"
-                          key={item.label + index}
-                          style={styles.option}
-                          onPress={() => {
-                            selectAddress(item);
-                            Keyboard.dismiss();
-                          }}
-                        >
-                          <Text style={styles.optionTitle}>{item.label}</Text>
-                        </Pressable>
-                      ))}
-                      {!showMap ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityState={{expanded: savedOpen}}
-                          style={styles.action}
-                          onPress={() => {
-                            if (!savedOpen) void loadSaved();
-                            setSavedOpen(!savedOpen);
-                          }}
-                        >
-                          <Text style={[styles.actionText, {color}]}>Сохранённые адреса</Text>
-                        </Pressable>
-                      ) : null}
-                      {savedOpen ? (
-                        <View style={styles.stack}>
-                          {!savedAddresses.length && !busy ? (
-                            <Text style={styles.hint}>Сохранённых адресов пока нет</Text>
-                          ) : null}
-                          {savedAddresses.map((item, index) => (
-                            <Pressable
-                              key={item.id ?? item.label + index}
-                              accessibilityRole="button"
-                              style={styles.option}
-                              onPress={() => {
-                                void selectAddress(item);
-                                setSavedOpen(false);
-                              }}
-                            >
-                              <Text style={styles.optionTitle}>{item.label}</Text>
-                            </Pressable>
-                          ))}
-                        </View>
-                      ) : null}
-                      <View style={styles.detailGrid}>
-                        {(
-                          [
-                            ['entrance', 'Подъезд'],
-                            ['intercom', 'Код двери'],
-                            ['floor', 'Этаж'],
-                            ['apartment', 'Квартира'],
-                          ] as const
-                        ).map(([field, label]) => (
-                          <AddressField
-                            key={field}
-                            label={label}
-                            detail
-                            styles={styles}
-                            value={details[field]}
-                            onChangeText={(value) => updateDetails(field, value)}
-                          />
-                        ))}
-                      </View>
-                      {address && !address.id && !saved ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          style={styles.action}
-                          disabled={busy}
-                          onPress={async () => {
-                            if (await saveAddress(deliveryDetails)) setSaved(true);
-                          }}
-                        >
-                          <Text style={[styles.actionText, {color}]}>Сохранить адрес</Text>
-                        </Pressable>
-                      ) : null}
-                      {saved ? <Text style={styles.hint}>Адрес сохранён</Text> : null}
-                      {quote ? (
-                        <View style={styles.summary}>
-                          <Text style={styles.sectionTitle}>Условия доставки</Text>
-                          <Text style={styles.optionTitle}>{branch?.name ?? 'Филиал не выбран'}</Text>
-                          {quote.status === 'outside_zones' ? (
-                            <Text style={styles.warning}>Этот адрес вне зоны доставки</Text>
-                          ) : null}
-                          {quote.status === 'below_minimum' ? (
-                            <Text style={styles.hint}>Сумма корзины ниже минимальной</Text>
-                          ) : null}
-                          {quote.zone_name ? (
-                            <Text style={styles.hint}>Зона: {quote.zone_name}</Text>
-                          ) : null}
-                          {quote.price != null ? (
-                            <Text style={styles.hint}>
-                              Доставка: {quote.price ? money(quote.price) : 'бесплатно'}
-                            </Text>
-                          ) : null}
-                          {quote.min_order != null ? (
-                            <Text style={styles.hint}>
-                              Минимальная сумма: {money(quote.min_order)}
-                            </Text>
-                          ) : null}
-                          {quote.free_from != null ? (
-                            <Text style={styles.hint}>Бесплатно от {money(quote.free_from)}</Text>
-                          ) : null}
-                          {quote.minutes != null ? (
-                            <Text style={styles.hint}>Срок доставки: {quote.minutes} мин</Text>
-                          ) : null}
-                        </View>
-                      ) : null}
-                    </>
-                  ) : (
-                    <>
-                      <Text accessibilityRole="header" style={styles.sectionTitle}>
-                        Выберите филиал
-                      </Text>
-                      {branches
-                        .filter(
-                          (item) =>
-                            item.is_active !== false && fulfillmentMethods(item).includes(mode),
-                        )
-                        .map((item) => {
-                          const hours = branchHoursToday(item.branch_info);
-                          return (
-                            <Pressable
-                              key={item.id}
-                              accessibilityRole="button"
-                              accessibilityState={{selected: item.id === branch?.id}}
-                              style={[styles.option, item.id === branch?.id && {borderColor: color}]}
-                              onPress={() => {
-                                chooseDay('');
-                                setClock('');
-                                void changeBranch(item.id);
-                              }}
-                            >
-                              <Text style={styles.optionTitle}>{item.name}</Text>
-                              {item.branch_info?.address ? (
-                                <Text style={styles.hint}>{item.branch_info.address}</Text>
-                              ) : null}
-                              {hours ? (
-                                <Text style={styles.hint}>
-                                  {hours.enabled
-                                    ? 'Сегодня ' +
-                                      (hours.open ?? '00:00').slice(0, 5) +
-                                      '–' +
-                                      (hours.close ?? '24:00').slice(0, 5)
-                                    : 'Сегодня закрыто'}
-                                </Text>
-                              ) : null}
-                            </Pressable>
-                          );
-                        })}
-                    </>
-                  )}
-                  {!showTime ? (
+            <SafeAreaView edges={['top', 'left', 'right']} pointerEvents="box-none"
+              onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
+              style={[styles.headerOverlay, styles.header]}>
+              <Pressable accessibilityRole="button" accessibilityLabel={editor ? 'Назад к адресам' : 'Закрыть выбор получения'}
+                style={styles.close} disabled={confirming || savingAddress} onPress={closePicker}>
+                <Text style={styles.closeText}>×</Text>
+              </Pressable>
+              {methods.length > 0 && <View style={styles.tabs}>
+                {methods.map((value) => {
+                  const label = methodLabels[value];
+                  const active = value === mode;
+                  return (
                     <Pressable
-                      accessibilityRole="button"
-                      onPress={() => setTimeOpen(true)}
-                      style={styles.action}
+                      key={value}
+                      accessibilityRole="tab"
+                      accessibilityState={{selected: active}}
+                      disabled={confirming || savingAddress}
+                      onPress={() => {
+                        if (value === mode) return;
+                        if (editor) cancelEditor();
+                        Keyboard.dismiss();
+                        setPreviewBranchId(null);
+                        setMode(value);
+                      }}
+                      style={[styles.tab, active && {backgroundColor: color}]}
                     >
-                      <Text style={[styles.actionText, {color}]}>Время · Как можно скорее</Text>
+                      <Text style={[styles.mapTabText, active && styles.onAccent]}>{label}</Text>
                     </Pressable>
-                  ) : (
-                    <>
-                      <Text accessibilityRole="header" style={styles.sectionTitle}>Время получения</Text>
-                      {info?.timezone ? <Text style={styles.hint}>Местное время филиала</Text> : null}
-                      {schedule.paused ? (
-                        <Text style={styles.warning}>
-                          {schedule.maintenance
-                            ? 'Ведутся технические работы'
-                            : 'Приём заказов временно приостановлен'}
-                        </Text>
-                      ) : (
-                        <>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityState={{selected: !day, disabled: !schedule.asap}}
-                            disabled={!schedule.asap}
-                            style={[
-                              styles.option,
-                              !day && schedule.asap && {borderColor: color},
-                              !schedule.asap && styles.disabled,
-                            ]}
-                            onPress={() => {
-                              chooseDay('');
-                              setClock('');
-                              setTime(null);
-                            }}
-                          >
-                            <Text style={styles.optionTitle}>Как можно скорее</Text>
-                            {schedule.estimate && schedule.asap ? (
-                              <Text style={styles.hint}>Примерно в {schedule.estimate}</Text>
-                            ) : null}
-                          </Pressable>
-                          <View style={styles.dayRow}>
-                            {schedule.days.map((item) => (
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityState={{selected: day === item.date}}
-                                key={item.date}
-                                style={[styles.day, day === item.date && {borderColor: color}]}
-                                onPress={() => {
-                                  chooseDay(item.date);
-                                  setClock('');
-                                }}
-                              >
-                                <Text style={styles.actionText}>{item.label}</Text>
-                              </Pressable>
-                            ))}
-                          </View>
-                          {selectedDay ? (
-                            <>
-                              <Text style={styles.hint}>
-                                {selectedDay.ranges
-                                  .map(
-                                    (range) =>
-                                      displayClock(range.start) + '–' + displayClock(range.end - 1),
-                                  )
-                                  .join(' · ') || 'Нет доступного времени'}
-                              </Text>
-                              <ScrollView
-                                horizontal
-                                keyboardShouldPersistTaps="handled"
-                                contentContainerStyle={styles.timeRow}
-                              >
-                                {selectedDay.slots.slice(0, 3).map((slot) => (
-                                  <Pressable
-                                    key={slot.value}
-                                    accessibilityRole="button"
-                                    accessibilityState={{selected: slot.value === time}}
-                                    onPress={() => {
-                                      setClock(slot.label);
-                                      setTime(slot.value);
-                                    }}
-                                    style={[styles.day, slot.value === time && {borderColor: color}]}
-                                  >
-                                    <Text style={styles.actionText}>{slot.label}</Text>
-                                  </Pressable>
-                                ))}
-                              </ScrollView>
-                              <TextInput
-                                style={styles.field}
-                                accessibilityLabel="Время получения"
-                                placeholder="ЧЧ:ММ"
-                                placeholderTextColor={styles.hint.color}
-                                maxLength={5}
-                                value={clock}
-                                onChangeText={(value) => {
-                                  setClock(value);
-                                  const next = day + 'T' + value + ':00';
-                                  if (/^\d{2}:\d{2}$/.test(value) && schedule.isAvailable(next))
-                                    setTime(next);
-                                }}
-                              />
-                              {timeInvalid && clock.length >= 5 ? (
-                                <Text style={styles.warning}>
-                                  Выберите время из доступных интервалов.
-                                </Text>
-                              ) : null}
-                            </>
-                          ) : null}
-                          {!schedule.asap && schedule.days.every((item) => !item.ranges.length) ? (
-                            <Text style={styles.hint}>Нет доступного времени</Text>
-                          ) : null}
-                        </>
-                      )}
-                    </>
-                  )}
-                  {error ? (
-                    <View accessibilityLiveRegion="polite">
-                      <Text style={styles.warning}>{error}</Text>
+                  );
+                })}
+              </View>}
+            </SafeAreaView>
+            <View style={[styles.form, keyboardOpen && delivery ? styles.keyboardForm : [styles.floatingForm, {maxHeight: compactHeight}]]}>
+              <ScrollView
+                key={mode + (editor ? '-edit' : previewBranch ? '-detail' : '')}
+                style={styles.compactScroll}
+                contentContainerStyle={styles.content}
+                keyboardShouldPersistTaps="handled"
+              >
+                {!methods.length ? (
+                  <Text style={styles.warning}>Получение заказов в этом филиале недоступно</Text>
+                ) : null}
+                {delivery ? editor ? (
+                  <>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>{editor.id ? 'Изменить адрес' : 'Новый адрес'}</Text>
+                    {showCity ? (
+                      <AddressField label="Город" value={city} onChangeText={setCity} dark={dark} />
+                    ) : null}
+                    <AddressField label={requiresCoordinates ? "Адрес доставки" : "Улица, дом"} value={query} onChangeText={setQuery} dark={dark} />
+                    {requiresCoordinates && addressPoint && !address?.house ? (
+                      <AddressField
+                        label="Номер дома"
+                        value={house}
+                        onChangeText={setHouse}
+                        dark={dark}
+                        onBlur={() => {
+                          if (address && house.trim())
+                            void selectAddress({...address, house: house.trim()});
+                        }}
+                      />
+                    ) : null}
+                    {suggestions.map((item, index) => (
                       <Pressable
                         accessibilityRole="button"
-                        disabled={busy}
-                        style={styles.action}
-                        onPress={() => void refresh()}
+                        key={item.label + index}
+                        style={styles.option}
+                        onPress={() => {
+                          selectAddress(item);
+                          Keyboard.dismiss();
+                        }}
                       >
-                        <Text style={[styles.actionText, {color}]}>Повторить расчёт</Text>
+                        <Text style={styles.optionTitle}>{item.label}</Text>
+                      </Pressable>
+                    ))}
+                    <AddressDetails value={details} onChange={updateDetails} dark={dark} />
+                    {addressBookError ? <Text accessibilityRole="alert" style={styles.warning}>{addressBookError}</Text> : null}
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.bookHeading}>
+                      <Text accessibilityRole="header" style={styles.sectionTitle}>Мои адреса</Text>
+                      <Pressable accessibilityRole="button" accessibilityLabel="Новый адрес" disabled={loadingAddresses}
+                        onPress={() => editAddress(null)} style={[styles.newAddress, loadingAddresses && styles.disabled]}>
+                        <Image source={require('./icons/storefront/address-plus.png')} style={[styles.bookIcon, {tintColor: color}]} />
+                        <Text style={[styles.actionText, {color}]}>Новый адрес</Text>
                       </Pressable>
                     </View>
-                  ) : null}
-                </>
-              )}
-              {changes.length ? (
-                <View style={styles.summary} accessibilityLiveRegion="polite">
-                  <Text style={styles.sectionTitle}>Изменения в корзине</Text>
-                  {changes.map((change, index) => (
-                    <Text style={styles.hint} key={index}>
-                      {change}
-                    </Text>
-                  ))}
-                </View>
-              ) : null}
-            </ScrollView>
-            <View style={styles.footer}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{disabled: !review && finishDisabled, busy}}
-                disabled={!review && finishDisabled}
-                style={[
-                  styles.confirm,
-                  {backgroundColor: color},
-                  !review && finishDisabled && styles.disabled,
-                ]}
-                onPress={() => (review ? onClose() : void submit())}
-              >
-                <Text style={[styles.actionText, styles.onAccent]}>
-                  {review
-                    ? 'Готово'
-                    : busy
-                      ? 'Проверяем условия…'
-                      : delivery
-                        ? 'Подтвердить адрес'
-                        : 'Подтвердить получение'}
-                </Text>
-              </Pressable>
+                    {loadingAddresses ? (
+                      <Text accessibilityLiveRegion="polite" style={styles.hint}>Загружаем адреса…</Text>
+                    ) : savedAddresses.length ? (
+                      <View accessibilityRole="radiogroup">
+                        {savedAddresses.map(item => {
+                          const checked = item.id === address?.id;
+                          const label = formatDeliveryAddress(item) || item.label;
+                          return (
+                            <View key={item.id ?? item.label} style={styles.savedRow}>
+                              <Pressable accessibilityRole="radio" accessibilityState={{checked}} accessibilityLabel={label}
+                                style={styles.savedChoice} disabled={confirming} onPress={() => selectAddress(item)}>
+                                <View style={[styles.radio, {borderColor: checked ? color : styles.hint.color}]}>
+                                  {checked ? <View style={[styles.radioDot, {backgroundColor: color}]} /> : null}
+                                </View>
+                                <Text style={styles.savedLabel}>{label}</Text>
+                              </Pressable>
+                              <Pressable accessibilityRole="button" accessibilityLabel={`Изменить адрес: ${label}`}
+                                onPress={() => editAddress(item)} disabled={confirming} style={styles.editAddress}>
+                                <Image source={require('./icons/storefront/address-edit.png')} style={[styles.bookIcon, {tintColor: color}]} />
+                              </Pressable>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    ) : !addressBookError ? <Text style={styles.hint}>У вас пока нет сохранённых адресов.</Text> : null}
+                    {addressBookError ? (
+                      <Pressable accessibilityRole="button" onPress={() => setAddressReload(value => value + 1)} style={styles.action}>
+                        <Text style={styles.warning}>{addressBookError}</Text>
+                        <Text style={[styles.captionText, {color}]}>Повторить</Text>
+                      </Pressable>
+                    ) : null}
+                  </>
+                ) : previewBranch ? (
+                  <>
+                    <Pressable accessibilityRole="button" disabled={confirming} style={styles.branchBack}
+                      onPress={() => setPreviewBranchId(null)}>
+                      <Text style={[styles.actionText, {color}]}>‹ Назад к филиалам</Text>
+                    </Pressable>
+                    <View style={styles.branchDetails}>
+                      <Text accessibilityRole="header" style={styles.branchTitle}>{previewBranch.name}</Text>
+                      {previewBranch.branch_info?.address ? <Text style={styles.hint}>{previewBranch.branch_info.address}</Text> : null}
+                      {!coordinates(previewBranch) ? <Text style={styles.captionText}>Точка филиала не указана на карте.</Text> : null}
+                      {previewHours || previewPhone ? (
+                        <View style={styles.branchContact}>
+                          {previewHours ? <Text style={styles.captionText}>{previewHours}</Text> : null}
+                          {previewPhone ? (
+                            <Pressable accessibilityRole="link" style={styles.branchPhone} onPress={() => {
+                              const link = telephoneLink(previewPhone);
+                              if (link) void Linking.openURL(link).catch(() => undefined);
+                            }}>
+                              <Image source={require('./icons/storefront/phone.png')} style={[styles.phoneIcon, {tintColor: color}]} />
+                              <Text style={[styles.phoneLabel, {color}]}>{phoneDisplay(previewPhone)}</Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>Выберите филиал</Text>
+                    {pickupBranches.map(item => (
+                      <Pressable key={item.id} accessibilityRole="button" style={[styles.option, styles.branchRow]}
+                        onPress={() => setPreviewBranchId(item.id)}>
+                        <View style={styles.branchRowText}>
+                          <Text style={styles.optionTitle}>{item.name}</Text>
+                          {item.branch_info?.address ? <Text style={styles.hint}>{item.branch_info.address}</Text> : null}
+                        </View>
+                        <Text style={styles.hint}>›</Text>
+                      </Pressable>
+                    ))}
+                  </>
+                )}
+                {!delivery && error ? (
+                  <View accessibilityLiveRegion="polite">
+                    <Text style={styles.warning}>{error}</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      style={styles.action}
+                      onPress={() => void refresh()}
+                    >
+                      <Text style={[styles.actionText, {color}]}>Повторить расчёт</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+                {changes.length ? (
+                  <View style={styles.summary} accessibilityLiveRegion="polite">
+                    <Text style={styles.sectionTitle}>Изменения в корзине</Text>
+                    {changes.map((change, index) => (
+                      <Text style={styles.hint} key={index}>
+                        {change}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+              </ScrollView>
+              {delivery || previewBranch ? <View style={styles.footer}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{disabled: finishDisabled, busy: confirming || savingAddress}}
+                  disabled={finishDisabled}
+                  style={[styles.confirm, {backgroundColor: color}, finishDisabled && styles.disabled]}
+                  onPress={() => void submit()}
+                >
+                  <Text style={[styles.actionText, styles.onAccent]}>
+                    {savingAddress ? 'Сохраняем адрес…' : confirming ? 'Проверяем условия…' : delivery ? editor ? 'Сохранить адрес' : 'Доставить сюда' : 'Подтвердить'}
+                  </Text>
+                </Pressable>
+              </View> : null}
             </View>
-          </View>
-        </SafeAreaView>
-      </KeyboardAvoidingView>
+          </SafeAreaView>
+        </KeyboardAvoidingView>
+      </SafeAreaProvider>
     </Modal>
   );
 }
@@ -628,60 +477,47 @@ function createStyles(dark: boolean) {
   const border = dark ? '#473B40' : '#E0E2E5';
   const text = dark ? '#F4EDF0' : '#192132';
   return StyleSheet.create({
-    scrim: {flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.42)'},
-    sheet: {maxHeight: '94%', overflow: 'hidden', borderTopLeftRadius: 24, borderTopRightRadius: 24, backgroundColor: surface},
-    fullSheet: {flex: 1, maxHeight: '100%', borderTopLeftRadius: 0, borderTopRightRadius: 0},
-    handle: {width: 38, height: 4, borderRadius: 2, alignSelf: 'center', backgroundColor: '#9CA3AF', marginTop: 12, marginBottom: 4},
-    header: {flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8},
+    screen: {flex: 1, backgroundColor: surface},
+    headerOverlay: {position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1},
+    header: {flexDirection: 'row', gap: 10, paddingHorizontal: 12, paddingVertical: 4},
     form: {flexShrink: 1, minHeight: 0, backgroundColor: surface},
-    floatingForm: {maxHeight: '60%', marginTop: -24, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden'},
-    keyboardForm: {flex: 1, maxHeight: '100%'},
-    scroll: {flexGrow: 0, flexShrink: 1},
-    fullScroll: {flex: 1},
-    footer: {paddingHorizontal: 20, paddingTop: 10, paddingBottom: 12, borderTopColor: border, borderTopWidth: StyleSheet.hairlineWidth},
-    tabs: {backgroundColor: dark ? panel : '#F3F4F6', borderRadius: 24, padding: 4, flexDirection: 'row', flex: 1},
-    tab: {minHeight: 32, flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 20},
+    floatingForm: {marginTop: -20, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden'},
+    keyboardForm: {marginTop: -12, borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden'},
+    compactScroll: {flexGrow: 0, flexShrink: 1},
+    quoteCaption: {maxWidth: '100%', alignSelf: 'flex-start', borderRadius: 14, paddingHorizontal: 11,
+      paddingVertical: 6, backgroundColor: surface, elevation: 3},
+    captionText: {fontSize: 13, lineHeight: 17, color: dark ? '#C9BBBF' : '#64748B'},
+    captionAmount: {fontSize: 15, fontWeight: '700'},
+    captionRetry: {minHeight: 36, justifyContent: 'center', alignSelf: 'flex-start'},
+    branchBack: {minHeight: 32, alignSelf: 'flex-start', justifyContent: 'center'},
+    branchDetails: {gap: 4},
+    branchContact: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginTop: 4},
+    branchPhone: {minHeight: 36, borderRadius: 18, paddingHorizontal: 11, backgroundColor: panel, flexDirection: 'row', alignItems: 'center', gap: 6},
+    phoneIcon: {width: 14, height: 14},
+    phoneLabel: {fontSize: 13, fontWeight: '600'},
+    branchTitle: {fontSize: 22, fontWeight: '800', color: text},
+    branchRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12},
+    branchRowText: {flex: 1, gap: 4},
+    footer: {paddingHorizontal: 20, paddingBottom: 10, gap: 8},
+    tabs: {flexDirection: 'row', flex: 1, padding: 4, minHeight: 44, borderRadius: 22, backgroundColor: surface, elevation: 3},
+    tab: {flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 18, paddingHorizontal: 8, paddingVertical: 4},
+    mapTabText: {fontSize: 15, fontWeight: '700', color: text, textAlign: 'center'},
     close: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      borderWidth: 1,
-      borderColor: border,
+      width: 44,
+      minHeight: 44,
+      borderRadius: 22,
       alignItems: 'center',
       justifyContent: 'center',
+      backgroundColor: surface,
+      elevation: 3,
     },
-    backChevron: {width: 10, height: 10, borderLeftWidth: 2, borderBottomWidth: 2, borderColor: text, transform: [{rotate: '45deg'}]},
-    content: {padding: 20, paddingTop: 16, paddingBottom: 16, gap: 12},
+    closeText: {fontSize: 28, lineHeight: 31, color: text},
+    content: {paddingHorizontal: 20, paddingTop: 12, paddingBottom: 10, gap: 8},
     sectionTitle: {fontSize: 17, fontWeight: '700', color: text, marginTop: 5},
     action: {minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start'},
     actionText: {fontSize: 15, fontWeight: '700', color: text},
     onAccent: {color: '#FFFFFF'},
     hint: {fontSize: 14, color: dark ? '#C9BBBF' : '#64748B'},
-    field: {
-      minHeight: 48,
-      borderRadius: 24,
-      color: text,
-      backgroundColor: panel,
-      borderWidth: 1,
-      borderColor: border,
-      paddingHorizontal: 15,
-      fontSize: 16,
-    },
-    fieldShell: {
-      minHeight: 48, borderRadius: 24, borderColor: border, borderWidth: 1,
-      backgroundColor: panel, justifyContent: 'center', paddingHorizontal: 15,
-    },
-    fieldFocused: {backgroundColor: surface},
-    fieldLabel: {position: 'absolute', top: 4, left: 15, fontSize: 11, color: dark ? '#C9BBBF' : '#64748B'},
-    addressInput: {minHeight: 46, color: text, fontSize: 16, padding: 0},
-    addressInputFloating: {paddingTop: 12},
-    detailGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      justifyContent: 'space-between',
-      rowGap: 12,
-    },
-    detailField: {width: '48.5%'},
     option: {
       borderWidth: 1,
       borderColor: border,
@@ -693,17 +529,16 @@ function createStyles(dark: boolean) {
       gap: 4,
     },
     optionTitle: {fontSize: 16, fontWeight: '700', color: text},
-    stack: {gap: 8},
-    timeRow: {gap: 6},
-    dayRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 6},
-    day: {
-      borderWidth: 1,
-      borderColor: border,
-      borderRadius: 20,
-      minHeight: 44,
-      paddingHorizontal: 12,
-      justifyContent: 'center',
-    },
+    bookHeading: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8},
+    newAddress: {minHeight: 44, flexDirection: 'row', gap: 6, alignItems: 'center'},
+    bookIcon: {width: 17, height: 17, resizeMode: 'contain'},
+    savedRow: {flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 48},
+    savedChoice: {flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7},
+    radio: {width: 18, height: 18, borderRadius: 9, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center'},
+    radioDot: {width: 9, height: 9, borderRadius: 5},
+    savedLabel: {flex: 1, minWidth: 0, fontSize: 17, lineHeight: 23, fontWeight: '600', color: text},
+    editAddress: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center'},
+
     summary: {borderRadius: 16, padding: 13, backgroundColor: panel, gap: 5},
     warning: {color: dark ? '#FFBCC4' : '#A82735', fontSize: 15},
     confirm: {
@@ -712,7 +547,6 @@ function createStyles(dark: boolean) {
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: 12,
-      marginTop: 5,
     },
     disabled: {opacity: 0.53},
   });

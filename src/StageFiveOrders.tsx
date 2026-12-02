@@ -6,6 +6,7 @@ import {
   readOrder, savedMethods, subscribeToOrders, type Order, type SavedMethod,
 } from './stageFiveOrders';
 import {money, type Branch} from './storefront';
+import {ActiveOrderCards} from './StorefrontNotices';
 
 const statusLabels: Record<string, string> = {
   created: 'Новый', accepted: 'Принят', preparing: 'Готовится', ready: 'Готов',
@@ -44,8 +45,8 @@ export type StageFiveOrdersProps = {
   initialPaymentUrl?: string | null;
   visible: boolean;
   mode: 'active' | 'history' | 'methods';
+  storefront?: boolean;
   onOpenOrder: (id: string) => void;
-  onCloseOrder: () => void;
   onShowHistory?: () => void;
   onOrderRead?: (id: string) => void;
   onRepeat?: (order: Order) => Promise<boolean>;
@@ -63,8 +64,8 @@ function Control({label, onPress, color, disabled}: {label: string; onPress: () 
 }
 
 export function StageFiveOrders({
-  api, config, branches, orderId, returnedOrderId, initialPaymentUrl, visible, mode,
-  onOpenOrder, onCloseOrder, onShowHistory, onOrderRead, onRepeat, onSupport, color = config.primary, dark = false,
+  api, config, branches, orderId, returnedOrderId, initialPaymentUrl, visible, mode, storefront,
+  onOpenOrder, onShowHistory, onOrderRead, onRepeat, onSupport, color = config.primary, dark = false,
 }: StageFiveOrdersProps) {
   const [active, setActive] = useState<Order[]>([]);
   const [history, setHistory] = useState<Order[]>([]);
@@ -331,6 +332,7 @@ export function StageFiveOrders({
   }
 
   if (!visible) return null;
+  if (storefront) return <ActiveOrderCards orders={active} theme={{color, dark}} onOpen={onOpenOrder} />;
   if (orderId && mode !== 'methods') {
     const order = detail?.id.toLowerCase() === orderId.toLowerCase() ? detail : null;
     const actionKind = order ? paymentAction(order, returning(order.id)) : null;
@@ -344,7 +346,6 @@ export function StageFiveOrders({
       : order.cook_by ?? order.estimated_ready_at, branch?.branch_info?.timezone) : null;
     return (
       <ScrollView contentContainerStyle={styles.content}>
-        <Control label="К списку заказов" color={color} onPress={onCloseOrder} />
         {liveLoading && !order ? <ActivityIndicator color={color} /> : null}
         {unavailable ? <Text style={heading} accessibilityRole="header">Заказ недоступен</Text> : null}
         {order ? (

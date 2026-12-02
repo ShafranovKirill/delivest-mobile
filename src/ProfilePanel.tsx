@@ -1,11 +1,13 @@
 import React, {useCallback, useState} from 'react';
-import {Linking, Text, View} from 'react-native';
+import {Image, Linking, Pressable, ScrollView, Switch, Text, View, type ImageSourcePropType} from 'react-native';
 import type {ApiRequest} from './diagnosticsApi';
 import type {useMobilePush} from './useMobilePush';
+import type {Branch} from './storefront';
 import {
-  documentTitles, emailLink, getDocument, getFranchiseProfile, getLoyalty, getProfile, phoneDisplay,
-  telephoneLink, type DocumentKind,
+  documentTitles, emailLink, getDocument, getFranchiseProfile, getLoyalty, getProfile, getProfileAddresses, getRunningPromotions,
+  phoneDisplay, telephoneLink, type DocumentKind,
 } from './profile';
+import {activeOrders, savedMethods} from './stageFiveOrders';
 import {ProfileAddresses} from './ProfileAddresses';
 import {ProfileDeletion} from './ProfileDeletion';
 import {ProfileLink, ProfileLoadState, ProfileScroll, useProfileResource, useProfileStyles, type AccountTheme} from './ProfileLayout';
@@ -27,69 +29,162 @@ function dateLabel(value?: string | null) {
   return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString('ru-RU');
 }
 
+function countLabel(count: number, one: string, few: string, many: string) {
+  const lastDigit = Math.abs(count) % 10;
+  const lastTwoDigits = Math.abs(count) % 100;
+  const ending = lastTwoDigits >= 11 && lastTwoDigits <= 14 ? many
+    : lastDigit === 1 ? one : lastDigit >= 2 && lastDigit <= 4 ? few : many;
+  return `${count.toLocaleString('ru-RU')} ${ending}`;
+}
+
 export function ProfileHome({
-  api, theme, branchId, onNavigate, onOrders, onLoyalty, onLogout,
+  api, theme, branchId, branchInfo, onNavigate, onOrders, onLoyalty,
 }: Props & {
   branchId: string | null;
+  branchInfo?: Branch['branch_info'];
   onNavigate: (section: ProfileSection) => void;
-  onOrders: (mode: 'history' | 'active' | 'methods') => void;
+  onOrders: (mode: 'active' | 'methods') => void;
   onLoyalty: () => void;
-  onLogout: () => void;
 }) {
   const styles = useProfileStyles(theme);
-  const loadProfile = useCallback(() => getProfile(api), [api]);
-  const loadCapabilities = useCallback(
-    () => api<{saved_payment_methods_enabled?: boolean}>({path: '/client/capabilities'}),
-    [api],
-  );
-  const profile = useProfileResource(loadProfile);
-  const capabilities = useProfileResource(loadCapabilities);
-  const links: Array<{label: string; press: () => void}> = [
-    {label: 'Активные заказы', press: () => onOrders('active')},
-    {label: 'История заказов', press: () => onOrders('history')},
-    {label: 'Мои адреса', press: () => onNavigate('addresses')},
-    ...(capabilities.data?.saved_payment_methods_enabled ? [
-      {label: 'Способы оплаты', press: () => onOrders('methods')},
-    ] : []),
-    {label: 'Уведомления', press: () => onNavigate('settings')},
-    {label: 'Документы', press: () => onNavigate('documents')},
-    {label: 'Поддержка', press: () => onNavigate('support')},
-  ];
+  const orders = useProfileResource(useCallback(async () => (await activeOrders(api)).length, [api]));
+  const cards = useProfileResource(useCallback(async () => (await savedMethods(api)).length, [api]));
+  const addresses = useProfileResource(useCallback(async () => (await getProfileAddresses(api)).length, [api]));
 
   return (
-    <ProfileScroll styles={styles} title="Профиль">
-      {profile.data && (
-        <View style={styles.card}>
-          <Text style={styles.groupTitle}>{profile.data.name?.trim() || 'Мой профиль'}</Text>
-          <Text style={styles.muted}>{phoneDisplay(profile.data.phone)}</Text>
-        </View>
-      )}
-      <ProfileLoadState {...profile} styles={styles} />
-      {branchId && <ProfileBalance key={branchId} api={api} theme={theme} branchId={branchId} onLoyalty={onLoyalty} />}
-      <View style={styles.nav}>
-        {links.map(({label, press}) => (
-          <ProfileLink key={label} label={label} onPress={press} styles={styles} openSection />
-        ))}
-      </View>
-      {capabilities.error != null && (
-        <ProfileLink label="Обновить список возможностей" onPress={() => void capabilities.refresh()} styles={styles} />
-      )}
-      <View style={styles.nav}>
-        <ProfileLink label="Удаление аккаунта" onPress={() => onNavigate('deletion')} styles={styles} openSection />
-        <ProfileLink label="Выйти на этом устройстве" onPress={onLogout} styles={styles} destructive />
-      </View>
+    <ProfileScroll styles={styles}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.shortcuts}
+        contentContainerStyle={styles.shortcutsContent}>
+        <ProfileBalance key={branchId} api={api} styles={styles} branchId={branchId} onLoyalty={onLoyalty} />
+        <ProfileShortcut styles={styles} tone="shortcutOrders" label="Мои заказы"
+          detail={orders.data == null ? 'История заказов' : orders.data ? `Активных · ${orders.data}` : 'Нет активных'}
+          icon={require('./icons/checkout/basket-filled.png')} onPress={() => onOrders('active')} />
+        <ProfileShortcut styles={styles} tone="shortcutMethods" label="Способы оплаты"
+          detail={cards.data ? countLabel(cards.data, 'карта', 'карты', 'карт') : cards.data === 0 ? 'Нет карт' : 'Карты'}
+          icon={require('./icons/checkout/credit-card-filled.png')} onPress={() => onOrders('methods')} />
+        <ProfileShortcut styles={styles} tone="shortcutAddresses" label="Адреса доставки"
+          detail={addresses.data == null ? 'Мои адреса' : countLabel(addresses.data, 'адрес', 'адреса', 'адресов')}
+          icon={require('./icons/storefront/address-home.png')} onPress={() => onNavigate('addresses')} />
+      </ScrollView>
+      <ProfileContacts api={api} info={branchInfo} styles={styles} />
+      {branchId ? <ProfilePromotions key={branchId} api={api} branchId={branchId} dark={theme.dark} styles={styles} /> : null}
     </ProfileScroll>
   );
 }
 
-function ProfileBalance({api, theme, branchId, onLoyalty}: Props & {branchId: string; onLoyalty: () => void}) {
-  const styles = useProfileStyles(theme);
-  const load = useCallback(() => getLoyalty(api, branchId), [api, branchId]);
+type ProfileStyles = ReturnType<typeof useProfileStyles>;
+
+function ProfileContacts({api, info, styles}: {
+  api: ApiRequest; info?: Branch['branch_info']; styles: ProfileStyles;
+}) {
+  const branchPhone = telephoneLink(info?.phone_number);
+  const load = useCallback(() => branchPhone ? Promise.resolve(null) : getFranchiseProfile(api), [api, branchPhone]);
   const result = useProfileResource(load);
-  if (!result.data?.enabled) return null;
+  const [error, setError] = useState('');
+  const phone = branchPhone ? info?.phone_number : result.data?.legal?.phone;
+  const call = telephoneLink(phone);
+  const socials = [
+    {label: 'ВКонтакте', url: info?.vk_url?.trim()},
+    {label: 'WhatsApp', url: info?.whatsapp_url?.trim()},
+    {label: 'Instagram', url: info?.instagram_url?.trim()},
+  ].filter(({url}) => url && /^https?:\/\/[^\s/@#?]+(?:[/?#][^\s]*)?$/i.test(url));
+
+  if (!call && !socials.length) return null;
+
+  function open(url: string) {
+    setError('');
+    void Linking.openURL(url).catch(() => setError('Не удалось открыть контакт.'));
+  }
+
   return (
-    <View style={[styles.card, styles.soft]}>
-      <ProfileLink label={`★  ${result.data.balance} · Мои бонусы`} onPress={onLoyalty} styles={styles} openSection />
+    <View style={styles.homeSection}>
+      <Text accessibilityRole="header" style={[styles.groupTitle, styles.contactTitle]}>Контакты</Text>
+      <View style={styles.contactCard}>
+        {call && (
+          <Pressable accessibilityRole="link" accessibilityLabel={`Позвонить ${phoneDisplay(phone)}`}
+            onPress={() => open(call)} style={styles.contactButton}>
+            <Image source={require('./icons/storefront/phone.png')} style={styles.contactIcon} />
+            <Text style={styles.contactLabel}>{phoneDisplay(phone)}</Text>
+          </Pressable>
+        )}
+        {socials.map(({label, url}) => url && (
+          <Pressable key={label} accessibilityRole="link" onPress={() => open(url)} style={styles.contactButton}>
+            <Text style={styles.contactLabel}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
+    </View>
+  );
+}
+
+function ProfileShortcut({styles, tone, label, icon, onPress, detail}: {
+  styles: ProfileStyles;
+  tone: 'shortcutBonus' | 'shortcutOrders' | 'shortcutMethods' | 'shortcutAddresses';
+  label: string;
+  icon: ImageSourcePropType;
+  onPress: () => void;
+  detail: string;
+}) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${detail}`}
+      onPress={onPress} style={({pressed}) => [styles.shortcut, styles[tone], pressed && styles.shortcutPressed]}>
+      <View pointerEvents="none" style={styles.shortcutArt}>
+        <Image source={icon} style={[styles.shortcutIcon, tone !== 'shortcutBonus' && styles.shortcutSymbol]} />
+      </View>
+      <Text style={styles.shortcutTitle}>{label}</Text>
+      <View style={styles.shortcutBadge}>
+        <Text style={styles.shortcutBadgeText}>{detail}</Text>
+      </View>
+    </Pressable>
+  );
+}
+
+function ProfileBalance({api, styles, branchId, onLoyalty}: {
+  api: ApiRequest; styles: ProfileStyles; branchId: string | null; onLoyalty: () => void;
+}) {
+  const load = useCallback(() => branchId ? getLoyalty(api, branchId) : Promise.resolve(null), [api, branchId]);
+  const result = useProfileResource(load);
+  const detail = result.data?.enabled ? countLabel(result.data.balance, 'бонус', 'бонуса', 'бонусов')
+    : !branchId ? 'Выберите филиал' : result.loading ? 'Загрузка…'
+      : result.error ? 'Посмотреть баланс' : 'Недоступны';
+  return (
+    <ProfileShortcut styles={styles} tone="shortcutBonus" label="Бонусы"
+      icon={require('./icons/storefront/bonus_star.png')} onPress={onLoyalty}
+      detail={detail} />
+  );
+}
+
+function ProfilePromotions({api, branchId, dark, styles}: {
+  api: ApiRequest; branchId: string; dark: boolean; styles: ProfileStyles;
+}) {
+  const load = useCallback(() => getRunningPromotions(api, branchId), [api, branchId]);
+  const result = useProfileResource(load);
+  return (
+    <View style={styles.homeSection}>
+      <Text accessibilityRole="header" style={styles.groupTitle}>Акции</Text>
+      <ProfileLoadState {...result} styles={styles} />
+      {result.data?.length === 0 && !result.loading && !result.error ? (
+        <View style={[styles.promotion, styles.promotionsEmpty]}>
+          <Image
+            accessible={false}
+            style={styles.promotionsEmptyArt}
+            source={dark ? require('./icons/storefront/promotions-empty-dark.png') : require('./icons/storefront/promotions-empty.png')}
+          />
+          <Text style={styles.promotionTitle}>Сейчас акций нет</Text>
+          <Text style={styles.body}>Заглядывайте сюда, чтобы не пропустить новые предложения.</Text>
+        </View>
+      ) : null}
+      {result.data?.map(promotion => {
+        const endsAt = dateLabel(promotion.ends_at);
+        return (
+          <View key={promotion.id} style={styles.promotion}>
+            <Text style={styles.promotionTitle}>{promotion.name}</Text>
+            {promotion.description ? <Text style={styles.body}>{promotion.description}</Text> : null}
+            {endsAt ? <Text style={styles.promotionEnd}>До {endsAt}</Text> : null}
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -142,60 +237,80 @@ export function ProfileLoyalty({api, theme, branchId}: Props & {branchId: string
 }
 
 export function ProfileSectionPanel({
-  api, theme, section, push, onNavigate, onBack, onOrders, onLoyalty, supportPhone,
+  api, theme, section, push, onNavigate, onLogout, supportPhone,
 }: Props & {
   section: ProfileSection;
   push: ReturnType<typeof useMobilePush>;
   onNavigate: (section: ProfileSection) => void;
-  onBack: () => void;
-  onOrders: () => void;
-  onLoyalty: () => void;
+  onLogout: () => void;
   supportPhone?: string | null;
 }) {
-  if (section === 'addresses') return <ProfileAddresses api={api} theme={theme} onBack={onBack} />;
+  if (section === 'addresses') return <ProfileAddresses api={api} theme={theme} />;
   if (section === 'settings') {
-    return <NotificationSettings theme={theme} push={push} onBack={onBack} onOrders={onOrders} onLoyalty={onLoyalty} />;
+    return <ProfileSettings api={api} theme={theme} push={push} onNavigate={onNavigate} onLogout={onLogout} />;
   }
-  if (section === 'deletion') return <ProfileDeletion api={api} theme={theme} onBack={onBack} />;
+  if (section === 'deletion') return <ProfileDeletion api={api} theme={theme} />;
   if (section === 'documents' || section === 'support') {
-    return <FranchiseSection key={section} api={api} theme={theme} page={section} onBack={onBack} onNavigate={onNavigate} supportPhone={supportPhone} />;
+    return <FranchiseSection key={section} api={api} theme={theme} page={section} onNavigate={onNavigate} supportPhone={supportPhone} />;
   }
-  return <LegalDocument key={section} api={api} theme={theme} kind={section} onBack={onBack} />;
+  return <LegalDocument key={section} api={api} theme={theme} kind={section} />;
 }
 
-function NotificationSettings({theme, push, onBack, onOrders, onLoyalty}: {theme: AccountTheme; push: ReturnType<typeof useMobilePush>; onBack: () => void; onOrders: () => void; onLoyalty: () => void}) {
+function ProfileSettings({api, theme, push, onNavigate, onLogout}: Props & {
+  push: ReturnType<typeof useMobilePush>;
+  onNavigate: (section: ProfileSection) => void;
+  onLogout: () => void;
+}) {
   const styles = useProfileStyles(theme);
+  const loadProfile = useCallback(() => getProfile(api), [api]);
+  const profile = useProfileResource(loadProfile);
+  const name = profile.data?.name?.trim();
+  const phone = phoneDisplay(profile.data?.phone);
   const [error, setError] = useState(false);
   return (
-    <ProfileScroll styles={styles} title="Уведомления" onBack={onBack}>
-      <View style={[styles.card, styles.outline]}>
-        <Text style={styles.groupTitle}>Заказы и аккаунт</Text>
-        <Text style={styles.muted}>Статусы заказов и движения бонусов доступны в соответствующих разделах.</Text>
-        <View style={styles.inlineActions}>
-          <ProfileLink label="Мои заказы" onPress={onOrders} styles={styles} />
-          <ProfileLink label="Мои бонусы" onPress={onLoyalty} styles={styles} />
-        </View>
+    <ProfileScroll styles={styles}>
+      <View style={styles.card}>
+        <Text accessibilityRole="header" style={styles.groupTitle}>Аккаунт</Text>
+        {name ? <Text style={styles.body}>{name}</Text> : null}
+        {phone ? <View>
+          <Text style={styles.muted}>Номер телефона</Text>
+          <Text style={styles.body}>{phone}</Text>
+        </View> : null}
+        <ProfileLoadState {...profile} styles={styles} />
       </View>
       <View style={styles.card}>
-        <Text style={styles.groupTitle}>Push на этом устройстве</Text>
-        <Text accessibilityLiveRegion="polite" style={styles.muted}>
-          {push.allowed === null ? 'Проверяем разрешение…' : push.allowed ? 'Разрешены в Android' : 'Выключены в Android'}
-        </Text>
+        <View style={styles.settingsRow}>
+          <View style={styles.settingsLabel}>
+            <Text style={styles.groupTitle}>Уведомления</Text>
+            <Text accessibilityLiveRegion="polite" style={styles.muted}>
+              {push.allowed === null ? 'Проверяем разрешение…' : 'Статусы заказов на этом устройстве'}
+            </Text>
+          </View>
+          <Switch accessibilityLabel="Уведомления" value={push.allowed === true} disabled={push.allowed === null}
+            trackColor={{true: theme.color + '80'}} onValueChange={() => {
+              setError(false);
+              void push.openSettings().catch(() => setError(true));
+            }} />
+        </View>
         {push.allowed && push.registered === false && (
-          <Text style={styles.muted}>Доставка временно недоступна. Статус заказа доступен в профиле.</Text>
+          <Text style={styles.muted}>Уведомления временно недоступны. Статус заказа можно посмотреть в профиле.</Text>
         )}
-        <ProfileLink label="Настройки Android" onPress={() => {
-          setError(false);
-          void push.openSettings().catch(() => setError(true));
-        }} styles={styles} />
         {error && <Text accessibilityLiveRegion="polite" style={styles.error}>Не удалось открыть настройки Android.</Text>}
+      </View>
+      <View style={styles.nav}>
+        <ProfileLink label="Документы" onPress={() => onNavigate('documents')} styles={styles} openSection />
+        <ProfileLink label="Поддержка" onPress={() => onNavigate('support')} styles={styles} openSection />
+      </View>
+      <View style={styles.nav}>
+        <ProfileLink label="Удаление аккаунта" onPress={() => onNavigate('deletion')} styles={styles} openSection />
+        <ProfileLink label="Выйти из аккаунта" onPress={onLogout} styles={styles} destructive />
       </View>
     </ProfileScroll>
   );
 }
 
-function FranchiseSection({api, theme, page, onBack, onNavigate, supportPhone}: Props & {
-  page: 'documents' | 'support'; onBack: () => void; onNavigate: (section: ProfileSection) => void;
+function FranchiseSection({api, theme, page, onNavigate, supportPhone}: Props & {
+  page: 'documents' | 'support'; onNavigate: (section: ProfileSection) => void;
   supportPhone?: string | null;
 }) {
   const styles = useProfileStyles(theme);
@@ -214,7 +329,7 @@ function FranchiseSection({api, theme, page, onBack, onNavigate, supportPhone}: 
   }
 
   return (
-    <ProfileScroll styles={styles} title={page === 'documents' ? 'Документы' : 'Поддержка'} onBack={onBack}>
+    <ProfileScroll styles={styles} title={page === 'documents' ? 'Документы' : 'Поддержка'}>
       <ProfileLoadState {...result} styles={styles} />
       {page === 'documents' ? (
         docs && (
@@ -246,13 +361,13 @@ function FranchiseSection({api, theme, page, onBack, onNavigate, supportPhone}: 
   );
 }
 
-function LegalDocument({api, theme, kind, onBack}: Props & {kind: DocumentKind; onBack: () => void}) {
+function LegalDocument({api, theme, kind}: Props & {kind: DocumentKind}) {
   const styles = useProfileStyles(theme);
   const load = useCallback(() => getDocument(api, kind), [api, kind]);
   const result = useProfileResource(load);
   const updated = dateLabel(result.data?.updated_at);
   return (
-    <ProfileScroll styles={styles} title={documentTitles[kind]} onBack={onBack}>
+    <ProfileScroll styles={styles} title={documentTitles[kind]}>
       <ProfileLoadState {...result} styles={styles} />
       {updated && <Text style={styles.muted}>Обновлено {updated}</Text>}
       {result.data?.body.trim().split(/\r?\n\s*\r?\n/).map((block, index) => {

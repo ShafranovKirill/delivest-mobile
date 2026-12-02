@@ -31,6 +31,7 @@ export type Cart = {
   total_amount: number;
   subtotal_amount: number;
   discount_amount: number;
+  points_earned?: number | null;
   prep_minutes?: number | null;
   promo_code?: {code: string; status: string} | null;
   promotions?: {
@@ -65,6 +66,7 @@ export type CheckoutBody = {
   cook_by: string | null;
   payment_method: Payment;
   address: Record<string, unknown> | null;
+  comment?: string | null;
   cash_given: number | null;
   spend_points: number | null;
   save_payment_method?: boolean;
@@ -94,6 +96,14 @@ export function cartStorageKey(config: DiagnosticsConfig, owner: string, branchI
 export function draftIdentity(productId: string, modifiers: ModifierChoice[], stars = false) {
   const choices = modifiers.map(({id, quantity}) => `${id}:${quantity}`).sort().join(',');
   return `${productId}|${stars ? 'stars' : 'regular'}|${choices}`;
+}
+
+export function cartQuantityLabel(quantity: number) {
+  const last = quantity % 10;
+  const lastTwo = quantity % 100;
+  const label = last === 1 && lastTwo !== 11 ? 'товар'
+    : last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14) ? 'товара' : 'товаров';
+  return `${quantity} ${label}`;
 }
 
 export function serverLine(item: CartItem): DraftLine {

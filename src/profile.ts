@@ -50,6 +50,12 @@ export const getLoyalty = (api: ApiRequest, branchId: string) =>
   api<Envelope<Loyalty>>({path: '/client/loyalty?branch_id=' + encodeURIComponent(branchId)})
     .then(response => response.data);
 
+type RunningPromotion = {id: string; name: string; description: string | null; ends_at: string | null};
+
+export const getRunningPromotions = (api: ApiRequest, branchId: string) =>
+  api<Envelope<RunningPromotion[]>>({path: '/client/' + encodeURIComponent(branchId) + '/promotions'})
+    .then(response => response.data);
+
 export const getProfileAddresses = (api: ApiRequest) =>
   api<Envelope<ProfileAddress[]>>({path: '/client/addresses'}).then(response => response.data);
 
