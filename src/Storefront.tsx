@@ -604,7 +604,9 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
       if (!current || !brand || !online || cachedAt) return;
       const dark = brand.default_theme === 'dark';
       const candidate = (dark && brand.dark_primary_color) || brand.primary_color;
-      const logo = mediaUrl((dark && brand.logo_dark_url) || brand.logo_url, config.apiUrl) ?? null;
+      const requestedLogo = (dark && brand.logo_dark_url) || brand.logo_url;
+      const logo = mediaUrl(requestedLogo, config.apiUrl) ?? null;
+      if (requestedLogo && !logo) return;
       const next = {
         name: brand.name || config.displayName || 'Delivest',
         color: candidate && /^#[0-9a-f]{6}$/i.test(candidate) ? candidate : config.primary,
@@ -633,7 +635,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     return counts;
   }, [basket.draft.lines]);
 
-  const rewardProduct = (id: string) => products.find(item => item.id === id && !item.stopped && item.is_active !== false);
+  const rewardProduct = (id: string) => products.find(item => item.id === id);
 
   function showMenu() {
     setOrderMode(null);
@@ -986,12 +988,12 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
                 onOrders={showOrders} onLoyalty={showLoyalty} />
             ) : branchId ? (
               <ProfileLoyalty key={branchId} api={api} theme={theme} branchId={branchId}
-                rewardAvailable={id => !!rewardProduct(id)} rewardBusy={!cartOnline || !basket.ready || basket.busy || !!basket.pending}
-                rewardReserved={basket.draft.cart?.items.reduce((sum, item) => sum + (item.stars ? (item.stars_price ?? 0) * item.quantity : 0), 0)}
-                onRedeem={async id => {
+                rewardAvailable={id => {
                   const item = rewardProduct(id);
-                  return item ? basket.addProduct(item, {}, 1, true) : false;
-                }} />
+                  return !item?.stopped && item?.is_active !== false;
+                }} rewardBusy={!cartOnline || !basket.ready || basket.busy || !!basket.pending}
+                rewardReserved={basket.draft.cart?.items.reduce((sum, item) => sum + (item.stars ? (item.stars_price ?? 0) * item.quantity : 0), 0)}
+                onRedeem={({id, name}) => basket.addProduct(rewardProduct(id) ?? {id, name, price: 0}, {}, 1, true)} />
             ) : (
               <View style={styles.center}>
                 <Text style={styles.muted}>Выберите филиал, чтобы посмотреть бонусы.</Text>

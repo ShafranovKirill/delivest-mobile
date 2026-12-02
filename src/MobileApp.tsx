@@ -77,7 +77,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   const [errorText, setErrorText] = useState('');
   const [retryAt, setRetryAt] = useState(0);
   const [now, setNow] = useState(Date.now);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [active, setActive] = useState(AppState.currentState === 'active');
   const operating = useRef(false);
   const nextConfirmationCheck = useRef(0);
@@ -507,9 +507,9 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
             </View>
             <View style={[styles.sheet, {backgroundColor: '#FFF'}]}>
               <View style={styles.handle} />
-              <Text accessibilityRole="header" style={[styles.title, {color: config.textColor}]}>
+              {ready ? <Text accessibilityRole="header" style={[styles.title, {color: config.textColor}]}>
                 {heading}
-              </Text>
+              </Text> : null}
               {ready && !challenge && (
                 <>
                   <Text style={styles.hint}>Укажите телефон ниже, чтобы войти в профиль</Text>

@@ -53,7 +53,7 @@ const paymentPreflight = new Set([
   'saved_payment_methods_disabled', 'saved_payment_method_not_found', 'saved_payment_method_conflict',
 ]);
 const requiresNewTotal = new Set(['cart_changed', 'price_changed', 'payment_amount_changed']);
-const acceptedCartReject = new Set(['product_unavailable', 'modifier_unavailable', 'modifiers_required', 'modifiers_limit', 'modifier_quantity', 'quantity_limit_exceeded']);
+const acceptedCartReject = new Set(['product_unavailable', 'modifier_unavailable', 'modifiers_required', 'modifiers_limit', 'modifier_quantity', 'quantity_limit_exceeded', 'stars_unavailable']);
 const paymentNames = ['cash', 'card_offline', 'online'] as const;
 
 const draftEpoch = new Map<string, number>();
@@ -194,7 +194,7 @@ export function useStageFiveCart({api, config, owner, online = true, branch, ful
         current = await reconcileLine(api, current, target);
       } catch (reason) {
         if (!(reason instanceof ApiError) || !reason.code || !acceptedCartReject.has(reason.code)) throw reason;
-        rejected.push(`${target.name} · выбранная комплектация недоступна`);
+        rejected.push(`${target.name} · ${target.stars ? 'награда недоступна' : 'выбранная комплектация недоступна'}`);
       }
       remaining = remaining.filter((line) => line.id !== target.id);
       // Persist after each completed intent. A retry reconciles any remaining quantity against GET.
@@ -457,7 +457,8 @@ export function useStageFiveCart({api, config, owner, online = true, branch, ful
         receipt = await postCheckout(api, saved);
       } catch (reason) {
         // These explicit validation replies guarantee checkout did not create an order.
-        if (reason instanceof ApiError && reason.code && cartConflict.has(reason.code) &&
+        if (reason instanceof ApiError && reason.status >= 400 && reason.status < 500 &&
+            reason.code && cartConflict.has(reason.code) &&
             (firstAttempt || !paymentPreflight.has(reason.code))) {
           await writeOwned(pendingKey, null);
           if (state.current.pendingKey === pendingKey) {

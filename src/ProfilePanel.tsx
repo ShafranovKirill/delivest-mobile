@@ -206,7 +206,7 @@ function ProfilePromotions({api, branchId, dark, styles}: {
 
 export function ProfileLoyalty({api, theme, branchId, onRedeem, rewardAvailable, rewardBusy, rewardReserved = 0}: Props & {
   branchId: string;
-  onRedeem?: (productId: string) => Promise<boolean>;
+  onRedeem?: (reward: {id: string; name: string}) => Promise<boolean>;
   rewardAvailable?: (productId: string) => boolean;
   rewardBusy?: boolean;
   rewardReserved?: number;
@@ -224,7 +224,7 @@ export function ProfileLoyalty({api, theme, branchId, onRedeem, rewardAvailable,
     setRewardId(reward.id);
     setRewardFeedback('');
     try {
-      const added = await onRedeem(reward.id);
+      const added = await onRedeem(reward);
       setRewardFeedback(added ? `${reward.name} · добавлено в корзину` : 'Не удалось добавить награду. Проверьте корзину.');
     } catch {
       setRewardFeedback('Не удалось добавить награду. Повторите ещё раз.');
