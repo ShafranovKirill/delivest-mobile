@@ -1,7 +1,8 @@
 package ru.delivest.mobile
 
-import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -69,12 +70,24 @@ class StageDiagnosticsModule(private val context: ReactApplicationContext) :
       val sealed = cipher.iv + cipher.doFinal(value.toByteArray())
       edit.putString("sealed_$name", Base64.encodeToString(sealed, Base64.NO_WRAP))
     }
-    if (name.endsWith("/session")) {
+    if (name.endsWith("/session/logout") && value != null) {
+      RustoreTransport.commitSession(context, edit, null)
+    } else if (name.endsWith("/session")) {
       val state = value?.let(::JSONObject)
-      val sessionId = state?.takeUnless { it.optBoolean("logout") }
+      val sessionId = state?.takeUnless { it.optBoolean("logout") || preferences.contains("sealed_$name/logout") }
         ?.optString("refresh")?.substringBefore('.')?.takeIf { it.isNotBlank() }
-      RustoreTransport.setSession(edit, sessionId)
+      RustoreTransport.commitSession(context, edit, sessionId)
+    } else {
+      check(edit.commit())
     }
+    null
+  }
+
+  @ReactMethod
+  fun clearStoragePrefix(prefix: String, promise: Promise) = safely(promise) {
+    require(prefix.endsWith("/") && prefix.length > 1)
+    val edit = preferences.edit()
+    preferences.all.keys.filter { it.startsWith("sealed_$prefix") }.forEach { edit.remove(it) }
     check(edit.commit())
     null
   }
@@ -91,11 +104,29 @@ class StageDiagnosticsModule(private val context: ReactApplicationContext) :
   }
 
   @ReactMethod
-  fun pushToken(promise: Promise) = RustoreTransport.getToken(promise)
+  fun pushToken(promise: Promise) = RustoreTransport.getToken(context, promise)
 
   @ReactMethod
   fun notificationsAllowed(promise: Promise) = safely(promise) {
-    context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    RustoreTransport.notificationsAllowed(context)
+  }
+
+  @ReactMethod
+  fun pushFixtureEnabled(promise: Promise) = promise.resolve(RustoreTransport.fixtureEnabled())
+
+  @ReactMethod
+  fun clearPushSession(promise: Promise) = safely(promise) {
+    RustoreTransport.clearSession(context)
+    null
+  }
+
+  @ReactMethod
+  fun openNotificationSettings(promise: Promise) = safely(promise) {
+    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+      putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    })
+    null
   }
 
   private fun key(): SecretKey {

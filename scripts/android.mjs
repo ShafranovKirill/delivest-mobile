@@ -162,7 +162,14 @@ export function parseSignerSha256(output) {
   return digest;
 }
 
-function apkMetadata(apkPath, profile, env, secrets) {
+export function checkPublishedVersion(versionCode, published) {
+  requireField(typeof published === 'string' && /^(0|[1-9]\d{0,9})$/.test(published) && Number(published) <= 2100000000,
+    'DELIVEST_PUBLISHED_VERSION_CODE must contain the current published versionCode of this package, or 0 for its first release');
+  requireField(versionCode > Number(published), 'android.versionCode must exceed the published versionCode of this package');
+  return Number(published);
+}
+
+function apkMetadata(apkPath, profile, env, secrets, provenance) {
   const apksigner = buildTool('apksigner', env);
   const output = run(apksigner, ['verify', '--verbose', '--print-certs', apkPath], { env, secrets });
   const signerCertificateSha256 = parseSignerSha256(output);
@@ -171,7 +178,8 @@ function apkMetadata(apkPath, profile, env, secrets) {
   requireField(packageInfo, 'aapt did not report APK package and version');
   requireField(packageInfo[1] === profile.android.applicationId && Number(packageInfo[2]) === profile.android.versionCode && packageInfo[3] === profile.android.versionName, 'APK package or version differs from the profile');
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    ...provenance,
     appId: profile.appId,
     environment: profile.environment,
     applicationId: packageInfo[1],
@@ -193,6 +201,17 @@ export function build(name, type, { projectRoot = root, env = process.env } = {}
     requireField(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(localUrl ?? '') && Number(localUrl.split(':').at(-1)) <= 65535, 'DELIVEST_LOCAL_API_URL must be an IPv4 loopback origin');
     requireField(uuidPattern.test(localAppId ?? ''), 'DELIVEST_LOCAL_REGISTRY_APP_ID must be a UUID');
   }
+  if (type === 'release') requireField(profile.registryAppId, 'registryAppId is required for release');
+  const publishedVersionCode = type === 'release'
+    ? checkPublishedVersion(profile.android.versionCode, env.DELIVEST_PUBLISHED_VERSION_CODE)
+    : null;
+  const gitSha = run('git', ['rev-parse', 'HEAD'], {cwd: projectRoot}).trim();
+  const sourceDirty = Boolean(run('git', ['status', '--porcelain'], {cwd: projectRoot}).trim());
+  const provenance = {
+    gitSha, sourceDirty, buildType: type, publishedVersionCode,
+    registryAppId: localAppId || profile.registryAppId || null,
+    apiOrigin: localUrl || profile.apiUrl,
+  };
   const signing = signingEnvironment(profile, env);
   const artifacts = join(projectRoot, 'artifacts');
   const lock = join(artifacts, '.build.lock');
@@ -215,7 +234,7 @@ export function build(name, type, { projectRoot = root, env = process.env } = {}
     try {
       const stagingApk = join(staging, `${name}-${type}.apk`);
       copyFileSync(builtApk, stagingApk);
-      const metadata = apkMetadata(stagingApk, profile, env, signing.secrets);
+      const metadata = apkMetadata(stagingApk, profile, env, signing.secrets, provenance);
       writeFileSync(join(staging, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
       const destination = join(profileArtifacts, type);
       rmSync(destination, { recursive: true, force: true });

@@ -25,6 +25,7 @@ function fixture(request, stored = new Map()) {
     uuid: async () => `rotation-${++rotation}`,
   };
   const diagnosticsApi = load('diagnosticsApi', {
+    './mobileLinks': {},
     'react-native': {NativeModules: {StageDiagnostics: device}},
   });
   const {mobileSession} = load('mobileSession', {'./diagnosticsApi': diagnosticsApi});
@@ -157,4 +158,15 @@ test('process restart after tapping logout does not restore an in-flight rotatio
   await refreshing;
   await signingOut;
   assert.equal(stored.has('session'), false);
+});
+
+test('cold cache can identify an owner offline without authorizing requests or exposing a logged-out owner', async () => {
+  const {auth, stored} = fixture(async () => { throw new Error('offline'); });
+  stored.set('session', JSON.stringify({clientId: 'cached-owner', refresh: 'unused-token'}));
+  assert.equal(await auth.storedOwner(), 'cached-owner');
+  await assert.rejects(auth.request({path: '/client/orders'}), /401/);
+  await assert.rejects(auth.restore(), /offline/);
+  assert.equal(await auth.storedOwner(), 'cached-owner');
+  stored.set('session/logout', '{}');
+  assert.equal(await auth.storedOwner(), null);
 });

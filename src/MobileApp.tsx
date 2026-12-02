@@ -23,11 +23,14 @@ import {
 } from './diagnosticsApi';
 import {Brand, formatPhone, PrimaryButton, styles} from './loginUi';
 import {mobileSession, writeChallenge, type Challenge, type Confirmation} from './mobileSession';
+import {BasketLoader} from './BasketLoader';
 import {Storefront} from './Storefront';
+import {useMobilePush} from './useMobilePush';
+import {clearStageFiveDrafts} from './useStageFiveCart';
 
 type Target = NonNullable<ReturnType<typeof targetFromLink>>;
-type Destination = {title: string; details?: string};
-type Capabilities = {android?: {app_id: string; contract_version: number; device_sessions: boolean}};
+type Destination = {title: string; promo?: string};
+type Capabilities = {android?: {app_id: string; contract_version: number; device_sessions: boolean; rustore_push: boolean}};
 
 function authError(error: unknown) {
   if (!(error instanceof ApiError)) {
@@ -58,50 +61,78 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
     return {...keys, challenge: keys.session + '/confirmation', target: keys.session + '/target'};
   }, [config]);
 
+  const [offlineOwner, setOfflineOwner] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [pushEnabled, setPushEnabled] = useState(false);
   const [ready, setReady] = useState(false);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
+  const [orderTarget, setOrderTarget] = useState<{id: string; version: number} | null>(null);
+  const [storefrontTarget, setStorefrontTarget] = useState<{link: Extract<Target, {type: 'product' | 'cart'}>; version: number} | null>(null);
+  const [promoTarget, setPromoTarget] = useState<{code: string} | null>(null);
   const [destination, setDestination] = useState<Destination | null>(null);
   const [bonusTargetVersion, setBonusTargetVersion] = useState(0);
   const [errorText, setErrorText] = useState('');
   const [retryAt, setRetryAt] = useState(0);
   const [now, setNow] = useState(Date.now);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [active, setActive] = useState(AppState.currentState === 'active');
   const operating = useRef(false);
   const nextConfirmationCheck = useRef(0);
   const targetVersion = useRef(0);
-  const handledTarget = useRef<Target | null>(null);
+  const processingTarget = useRef<Target | null>(null);
+  const currentTarget = useRef<Target | null>(null);
+  const currentSession = useRef<string | null>(null);
+  const targetWrites = useRef(Promise.resolve());
   const initialLinkLoaded = useRef(false);
   const queuedLink = useRef<string | null>(null);
   const readyForLink = useRef(false);
 
+  const persistTarget = useCallback((value: Target | null) => {
+    const next = targetWrites.current.catch(() => undefined)
+      .then(() => device.write(storage.target, value && JSON.stringify(value)));
+    targetWrites.current = next;
+    return next;
+  }, [storage.target]);
+
   const clearPrivate = useCallback(
     async (clientId?: string) => {
+      currentSession.current = null;
+      currentTarget.current = null;
       setSession(null);
+      setOfflineOwner(null);
       setChallenge(null);
       setTarget(null);
+      setOrderTarget(null);
+      setStorefrontTarget(null);
+      setPromoTarget(null);
       setDestination(null);
       setBonusTargetVersion(0);
       setPhone('');
       setCode('');
       targetVersion.current++;
       const cleanup = [
+        device.clearPushSession(),
         device.clearCookies(),
         writeChallenge(storage.challenge, null),
-        device.write(storage.target, null),
+        persistTarget(null),
       ];
       if (clientId) {
-        cleanup.push(device.write(storage.checkout + '/' + clientId, null));
+        cleanup.push(clearStageFiveDrafts(config, clientId));
       }
       await Promise.all(cleanup);
     },
-    [storage],
+    [config, persistTarget, storage],
   );
   const auth = useMemo(() => mobileSession(api, storage.session, clearPrivate), [api, storage, clearPrivate]);
+
+  const owner = session?.client.id ?? offlineOwner;
+  const pushSessionId = session?.refresh_token.split('.')[0] ?? null;
+  currentSession.current = pushSessionId;
+  const push = useMobilePush(auth.request, pushSessionId, pushEnabled);
+  const showUnavailable = useCallback(() => setDestination({title: 'Ссылка недоступна'}), []);
 
   const run = useCallback(async (action: () => Promise<void>, quiet = false) => {
     if (operating.current) {
@@ -152,6 +183,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
         if ('access_token' in data) {
           await auth.signIn(data);
           setSession(data);
+          setOfflineOwner(data.client.id);
           await resetChallenge();
           setPhone('');
         } else {
@@ -171,20 +203,25 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   const connect = useCallback(
     () =>
       run(async () => {
-        const capabilities = await api<Capabilities>({path: '/client/capabilities'});
+        const storedOwner = await auth.storedOwner().catch(() => null);
+        if (storedOwner) setOfflineOwner(storedOwner);
+        const capabilities = await api<Capabilities>({path: '/client/capabilities'}).catch(error => {
+          if (error instanceof ApiError && [401, 403, 404].includes(error.status)) setOfflineOwner(null);
+          throw error;
+        });
         if (
           capabilities.android?.app_id !== config.registryAppId ||
           capabilities.android?.contract_version !== 1 ||
           !capabilities.android.device_sessions
         ) {
+          setOfflineOwner(null);
           setErrorText('Android-приложение не зарегистрировано на этом сервере.');
           return;
         }
-        const savedSession = await device.read(storage.session);
+        setPushEnabled(capabilities.android.rustore_push);
         const restored = await auth.restore();
-        if (!restored && savedSession) {
-          await clearPrivate(JSON.parse(savedSession).clientId);
-        }
+        if (!restored && storedOwner) await clearPrivate(storedOwner);
+        setOfflineOwner(restored?.client.id ?? null);
         setSession(restored);
         setReady(true);
         if (restored) {
@@ -220,17 +257,27 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
     return () => subscription.remove();
   }, []);
 
+  useEffect(() => {
+    if (!owner || session || !active) return;
+    const timer = setInterval(() => void connect(), 15_000);
+    return () => clearInterval(timer);
+  }, [active, connect, owner, session]);
+
   const acceptLink = useCallback(
     async (url: string | null | undefined) => {
       const next = url && targetFromLink(url, config.linkHost);
-      if (next) {
-        targetVersion.current++;
+      if (!next || JSON.stringify(currentTarget.current) === JSON.stringify(next)) return;
+      const version = ++targetVersion.current;
+      currentTarget.current = next;
+      await persistTarget(next);
+      if (version === targetVersion.current) {
         setDestination(null);
+        setStorefrontTarget(null);
+        setPromoTarget(null);
         setTarget(next);
-        await device.write(storage.target, JSON.stringify(next));
       }
     },
-    [config.linkHost, storage],
+    [config.linkHost, persistTarget],
   );
 
   useEffect(() => {
@@ -261,7 +308,9 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
       .then(async ([url, saved]) => {
         if (version === targetVersion.current) {
           if (saved) {
-            setTarget(JSON.parse(saved));
+            targetVersion.current++;
+            currentTarget.current = JSON.parse(saved);
+            setTarget(currentTarget.current);
           }
           const queued = queuedLink.current;
           queuedLink.current = null;
@@ -272,51 +321,48 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   }, [acceptLink, ready, storage]);
 
   useEffect(() => {
-    if (!session || !target || handledTarget.current === target) {
-      return;
-    }
-    let mounted = true;
+    if (!active || !pushSessionId || !target || processingTarget.current === target ||
+      currentTarget.current !== target) return;
+    processingTarget.current = target;
     const version = targetVersion.current;
-    const isCurrent = () => mounted && version === targetVersion.current;
+    const isCurrent = () => version === targetVersion.current && currentSession.current === pushSessionId;
     async function follow(link: Target) {
       try {
-        if (link.type === 'order') {
-          const {data} = await auth.request<{data: {short_number?: string | number}}>({
-            path: `/client/orders/${link.id}`,
-          });
-          if (isCurrent()) {
-            setDestination({title: data.short_number ? `Заказ №${data.short_number}` : 'Заказ'});
-          }
-        } else {
+        if (link.type === 'campaign') {
           const {data} = await auth.request<{data: {type: string; value: string} | null}>({
             path: `/client/mobile/campaigns/${link.id}/open`,
             method: 'POST',
           });
-          if (isCurrent() && data?.type === 'show_bonus') {
+          if (!isCurrent()) return;
+          if (data?.type === 'show_bonus') {
             setBonusTargetVersion(version || 1);
-          } else if (isCurrent() && data?.type === 'apply_promo') {
-            setDestination({title: 'Предложение', details: data.value});
+          } else if (data?.type === 'apply_promo' && typeof data.value === 'string') {
+            setDestination({title: 'Предложение', promo: data.value});
+          } else {
+            showUnavailable();
           }
+        } else if (link.type === 'order') {
+          setOrderTarget({id: link.id, version});
+        } else {
+          setStorefrontTarget({link, version});
         }
       } catch (error) {
-        if (isCurrent() && error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-          setDestination({title: 'Ссылка недоступна'});
-        } else {
-          return;
-        }
+        if (!isCurrent()) return;
+        if (!(error instanceof ApiError) || ![403, 404, 410].includes(error.status)) return;
+        showUnavailable();
       }
       if (isCurrent()) {
-        handledTarget.current = link;
-        await device.write(storage.target, null);
+        await persistTarget(null);
+        if (!isCurrent()) return;
+        currentTarget.current = null;
+        setTarget(null);
       }
     }
-    if (active) {
-      void follow(target).catch(() => undefined);
-    }
-    return () => {
-      mounted = false;
-    };
-  }, [active, auth, session, storage, target]);
+
+    void follow(target).catch(() => undefined).finally(() => {
+      if (processingTarget.current === target) processingTarget.current = null;
+    });
+  }, [active, auth, persistTarget, pushSessionId, showUnavailable, target]);
 
   const expiresAt = challenge?.expiresAt ?? 0;
   useEffect(() => {
@@ -424,7 +470,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   function logout() {
     void run(async () => {
       setReady(false);
-      await auth.signOut();
+      await auth.signOut(owner ?? undefined);
       setReady(true);
     });
   }
@@ -437,12 +483,21 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
-      {session ? (
+      {owner ? (
         <Storefront
+          key={owner}
           config={config}
           api={auth.request}
+          owner={owner}
+          online={!!session}
+          onReconnect={connect}
           onLogout={logout}
           bonusTargetVersion={bonusTargetVersion}
+          orderTarget={orderTarget}
+          storefrontTarget={storefrontTarget}
+          promoTarget={promoTarget}
+          onTargetUnavailable={showUnavailable}
+          push={push}
         />
       ) : (
         <SafeAreaView style={[styles.screen, {backgroundColor: config.background}]}>
@@ -452,9 +507,9 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
             </View>
             <View style={[styles.sheet, {backgroundColor: '#FFF'}]}>
               <View style={styles.handle} />
-              <Text accessibilityRole="header" style={[styles.title, {color: config.textColor}]}>
+              {ready ? <Text accessibilityRole="header" style={[styles.title, {color: config.textColor}]}>
                 {heading}
-              </Text>
+              </Text> : null}
               {ready && !challenge && (
                 <>
                   <Text style={styles.hint}>Укажите телефон ниже, чтобы войти в профиль</Text>
@@ -550,9 +605,10 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
                   </Pressable>
                 </>
               )}
-              {!ready && (
+              {!ready && busy ? <BasketLoader label="Подключаемся…" color={config.primary} /> : null}
+              {!ready && !busy && (
                 <PrimaryButton
-                  label={busy ? 'Подключение…' : 'Повторить подключение'}
+                  label="Повторить подключение"
                   color={config.primary}
                   disabled={busy || retryDelay > 0}
                   onPress={() => void connect()}
@@ -578,8 +634,15 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
             <Text accessibilityRole="header" style={styles.title}>
               {destination?.title}
             </Text>
-            {destination?.details && <Text style={styles.hint}>{destination.details}</Text>}
-            <PrimaryButton label="К меню" color={config.primary} onPress={() => setDestination(null)} />
+            {destination?.promo && <Text style={styles.hint}>Промокод {destination.promo}</Text>}
+            <PrimaryButton
+              label={destination?.promo ? 'Открыть корзину' : 'Закрыть'}
+              color={config.primary}
+              onPress={() => {
+                if (destination?.promo) setPromoTarget({code: destination.promo});
+                setDestination(null);
+              }}
+            />
           </View>
         </SafeAreaView>
       </Modal>

@@ -1,4 +1,28 @@
-export type Branch = {id: string; name: string; is_active?: boolean; branch_info?: {address?: string | null}};
+import type {BranchSchedule} from './orderTime';
+
+export type Branch = {
+  id: string;
+  name: string;
+  slug?: string;
+  is_active?: boolean;
+  branch_info?: BranchSchedule & {
+    address?: string | null;
+    phone_number?: string | null;
+    vk_url?: string | null;
+    whatsapp_url?: string | null;
+    instagram_url?: string | null;
+    city?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    delivery?: {map_address?: boolean; address_mode_set?: boolean; show_city?: boolean} | null;
+    fulfillment_methods?: string[] | null;
+  };
+};
+export function initialStorefrontBranch(branches: Branch[], savedId: string | null) {
+  const available = branches.filter(branch => branch.is_active !== false);
+  return available.find(branch => branch.id === savedId) ?? available[0];
+}
+
 export type Modifier = {
   id: string;
   name: string;
@@ -51,10 +75,24 @@ export type StorefrontSnapshot = {
     primary_color?: string | null;
     dark_primary_color?: string | null;
     default_theme?: 'light' | 'dark';
+    address_map?: boolean | null;
   };
   revisions?: Record<string, string>;
   valid_until?: string;
 };
+export function readStorefrontCache(raw: string | null, registration: string, branchId: string) {
+  if (!raw) return null;
+  const entry = JSON.parse(raw);
+  const snapshot = entry?.snapshot as StorefrontSnapshot | undefined;
+  if (entry?.version !== 1 || entry.registration !== registration || !Number.isFinite(entry.savedAt) ||
+      snapshot?.selected_branch?.id !== branchId || !Array.isArray(snapshot.branches) ||
+      !Array.isArray(snapshot.menu) || !snapshot.revisions?.menu ||
+      !snapshot.menu.every(category => category && typeof category.id === 'string' && Array.isArray(category.products))) {
+    throw new Error('Сохранённое меню повреждено.');
+  }
+  return {snapshot, savedAt: entry.savedAt as number};
+}
+
 export type Selection = Record<string, Record<string, number>>;
 
 export function money(kopecks: number): string {
@@ -164,6 +202,9 @@ export async function fetchStorefront(
   };
   if (previous?.selected_branch?.id !== branchId) return bootstrap();
   const manifest = await request<Manifest>({path: `/client/storefront/v1/manifest?${scope}`});
+  if (sections.every(name => previous.revisions?.[name] === manifest.revisions[name])) {
+    return {...previous, revisions: manifest.revisions, valid_until: manifest.valid_until};
+  }
   const entries = await Promise.all(
     sections.map(async (name) => {
       if (previous.revisions?.[name] === manifest.revisions[name]) return [name, undefined] as const;
@@ -184,8 +225,9 @@ export async function fetchStorefront(
   if (changedDuringFetch || sections.some((name) => after.revisions[name] !== manifest.revisions[name])) {
     return bootstrap();
   }
-  const branches = (received.branches?.data ?? previous?.branches) as Branch[] | undefined;
-  const selected = branches?.find((branch) => branch.id === branchId);
+  if (received.branches) return bootstrap();
+  const branches = previous.branches;
+  const selected = previous.selected_branch;
   if (!selected) throw new Error('Филиал не найден');
   return {
     branches: branches ?? [],

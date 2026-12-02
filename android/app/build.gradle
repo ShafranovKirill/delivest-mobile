@@ -120,6 +120,7 @@ android {
 
 dependencies {
     implementation("ru.rustore.sdk:pushclient:7.6.1")
+    implementation("org.maplibre.gl:android-sdk:11.8.0")
     implementation("com.facebook.react:react-android")
     implementation("com.facebook.react:hermes-android")
 }

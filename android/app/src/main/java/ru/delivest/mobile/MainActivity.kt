@@ -1,5 +1,6 @@
 package ru.delivest.mobile
 
+import android.content.Intent
 import android.os.Bundle
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
@@ -7,6 +8,16 @@ import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnable
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 class MainActivity : ReactActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    RustoreTransport.notificationTap(this, intent)
+    super.onCreate(savedInstanceState)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    RustoreTransport.notificationTap(this, intent)
+    super.onNewIntent(intent)
+  }
+
   override fun getMainComponentName(): String = "Delivest"
 
   override fun createReactActivityDelegate(): ReactActivityDelegate =
