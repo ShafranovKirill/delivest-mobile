@@ -21,6 +21,29 @@ adb install -r artifacts/demo-b/debug/demo-b-debug.apk
 
 При первом запуске `scripts/prepare-demo-signing.sh` создаёт два локальных тестовых ключа и возвращает путь к файлу переменных окружения. По умолчанию файлы находятся в `~/.local/share/delivest-mobile/signing/`. Храните их для установки следующих сборок с теми же тестовыми package.
 
+## Отладка в Android Studio на Linux
+
+Установите зависимости (`npm ci`) и Android SDK из раздела выше. Закройте уже запущенную Android Studio, чтобы новый процесс получил переменные профиля и ключа. Откройте существующий Gradle-проект:
+
+```bash
+scripts/open-android-studio.sh             # demo-a
+scripts/open-android-studio.sh demo-b
+```
+
+Скрипт подготовит локальные тестовые ключи, проверит профиль и запустит Studio с `DELIVEST_PROFILE` и `DELIVEST_BUILD_TYPE=debug`. По умолчанию SDK ищется в `$HOME/Android/Sdk`; при необходимости задайте `ANDROID_HOME` и `ANDROID_STUDIO_BIN` (путь к `bin/studio.sh`). После Gradle Sync выберите конфигурацию `app`, устройство или эмулятор и нажмите **Debug** (либо **Run**). Studio собирает и устанавливает debug-вариант из `android/`; JavaScript-бандл включён в сборку.
+
+Для локального API запустите соответствующий сервер, передайте оба значения при открытии Studio и настройте ADB reverse для эмулятора:
+
+```bash
+adb reverse tcp:4006 tcp:4006
+adb reverse tcp:8333 tcp:8333
+DELIVEST_LOCAL_API_URL=http://127.0.0.1:4006 \
+DELIVEST_LOCAL_REGISTRY_APP_ID='UUID из админки' \
+scripts/open-android-studio.sh demo-a
+```
+
+`DELIVEST_LOCAL_REGISTRY_APP_ID` берите из публичной регистрации приложения в админке; локальные значения предназначены для тестового debug-профиля.
+
 ## Добавить профиль
 
 Возьмите за пример `profiles/demo-a.json`. Укажите отдельные `appId` и `android.applicationId`, HTTPS API, домен ссылок, идентификатор push-проекта, название, версию, цвета и два PNG. Тестовые Android package имеют суффикс `.test`. Поле `android.signingKeyRef` указывает на переменную `DELIVEST_<ИМЯ>_KEYSTORE` с абсолютным путём к ключу. Пароли подаются через `DELIVEST_<ИМЯ>_STORE_PASSWORD` и `DELIVEST_<ИМЯ>_KEY_PASSWORD`. Храните значения в защищённом хранилище релизного контура.
