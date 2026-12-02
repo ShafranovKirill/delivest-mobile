@@ -3,9 +3,11 @@ import {
   AppState,
   BackHandler,
   Image,
+  type LayoutChangeEvent,
   Modal,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StatusBar,
   StyleSheet,
   Text,
@@ -93,6 +95,19 @@ function Photo({
   );
 }
 
+function StoryArtwork({url, apiUrl, title, styles}: {url?: string | null; apiUrl: string; title?: string | null; styles: StorefrontStyles}) {
+  const [failed, setFailed] = useState(false);
+  const source = mediaUrl(url, apiUrl);
+  useEffect(() => setFailed(false), [source]);
+  if (!source || failed) return <Text style={styles.storyFallback}>{title}</Text>;
+  return (
+    <>
+      <Image source={{uri: source}} style={styles.storyBackdrop} blurRadius={16} resizeMode="cover" />
+      <Image source={{uri: source}} style={styles.storyForeground} resizeMode="contain" onError={() => setFailed(true)} />
+    </>
+  );
+}
+
 export function Storefront({config, api, owner, onLogout, bonusTargetVersion, orderTarget, storefrontTarget, promoTarget, onTargetUnavailable, push}: Props) {
   const [tab, setTab] = useState<Tab>('menu');
   const [profileSection, setProfileSection] = useState<ProfileSection | null>(null);
@@ -123,6 +138,15 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [categoryId, setCategoryId] = useState<string | null>(null);
+  const menuScroll = useRef<ScrollViewInstance>(null);
+  const categoryScroll = useRef<ScrollViewInstance>(null);
+  const sectionOffsets = useRef<Record<string, number>>({});
+  const chipOffsets = useRef<Record<string, {x: number; width: number}>>({});
+  const categoryBarHeight = useRef(72);
+  const menuHeight = useRef(0);
+  const viewportHeight = useRef(0);
+  const menuOffset = useRef(0);
+  const activeTap = useRef<number | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
   const [productId, setProductId] = useState<string | null>(null);
   const [selectedStory, setSelectedStory] = useState<Story | null>(null);
@@ -187,7 +211,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
         setCategoryId((previous) =>
           response.menu?.some((section) => section.id === previous && section.is_active !== false)
             ? previous
-            : null,
+            : response.menu?.find(section => section.is_active !== false)?.id ?? null,
         );
         setProductId((previous) =>
           response.menu?.some((section) =>
@@ -300,7 +324,48 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
     [snapshot?.menu],
   );
-  const visibleCategories = categoryId ? categories.filter((item) => item.id === categoryId) : categories;
+  const activateCategory = useCallback((id: string) => {
+    if (categoryId === id) return;
+    setCategoryId(id);
+    const chip = chipOffsets.current[id];
+    if (chip) categoryScroll.current?.scrollTo({x: Math.max(0, chip.x - 20), animated: true});
+  }, [categoryId]);
+  const updateCategoryFromOffset = useCallback((y: number) => {
+    if (!menuHeight.current || !viewportHeight.current) return;
+    const atEnd = y > 0 && y + viewportHeight.current >= menuHeight.current - 4;
+    const current = atEnd ? categories[categories.length - 1] : [...categories].reverse().find(item =>
+      (sectionOffsets.current[item.id] ?? Infinity) <= y + categoryBarHeight.current + 8,
+    );
+    if (current) activateCategory(current.id);
+  }, [categories, activateCategory]);
+  const scrollToCategory = useCallback((id: string) => {
+    const offset = sectionOffsets.current[id];
+    if (offset === undefined || !menuScroll.current) return;
+    const target = Math.min(
+      Math.max(0, offset - categoryBarHeight.current),
+      Math.max(0, menuHeight.current - viewportHeight.current),
+    );
+    if (Math.abs(target - menuOffset.current) <= 1) {
+      activeTap.current = null;
+      updateCategoryFromOffset(menuOffset.current);
+      return;
+    }
+    activeTap.current = target;
+    activateCategory(id);
+    menuScroll.current.scrollTo({y: target, animated: true});
+  }, [activateCategory, updateCategoryFromOffset]);
+  useEffect(() => {
+    if (tab === 'menu' && categories.length) {
+      menuOffset.current = 0;
+      activeTap.current = null;
+      setCategoryId(categories[0].id);
+    }
+  }, [tab, branchId]);
+  useEffect(() => {
+    sectionOffsets.current = {};
+    chipOffsets.current = {};
+    activeTap.current = null;
+  }, [branchId]);
   const product = categories.flatMap((item) => item.products).find((item) => item.id === productId) ?? null;
   const branch = snapshot?.selected_branch ?? knownBranches.find((item) => item.id === branchId);
   const chooseBranchId = useCallback((id: string) => {
@@ -458,7 +523,6 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
       <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} />
       <View style={styles.top}>
         <View style={styles.topRow}>
-          <View>
             {theme.logo ? (
               <Image
                 accessibilityLabel={theme.name}
@@ -474,25 +538,17 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
                 }
               />
             ) : (
-              <Text style={[styles.brand, {color}]}>{theme.name}</Text>
+              <Image accessibilityLabel={theme.name} source={{uri: 'stage_icon'}} style={styles.logo} />
             )}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={fulfillmentLabel}
+              accessibilityLabel={`Выбрать филиал и способ получения. ${fulfillmentLabel}`}
               onPress={() => setBranchOpen(true)}
               style={styles.branchButton}
             >
-              <Text numberOfLines={1} style={[styles.branchName, {color}]}>{fulfillmentLabel} ▾</Text>
+              <Text numberOfLines={1} style={[styles.branchName, {color}]}>{branchName}</Text>
+              <Text style={[styles.branchChevron, {color}]}>⌄</Text>
             </Pressable>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Открыть профиль"
-            onPress={() => {setProfileSection(null); setOrderMode(null); setOrderId(null); setTab('profile');}}
-            style={styles.profileButton}
-          >
-            <Image source={tabs[3].icon} style={[styles.tabIcon, {tintColor: color}]} />
-          </Pressable>
         </View>
       </View>
       {tab === 'menu' ? (
@@ -519,11 +575,39 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
             </View>
           ) : null}
           {snapshot ? (
-            <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+            <ScrollView
+              ref={menuScroll}
+              showsVerticalScrollIndicator={false}
+              stickyHeaderIndices={categories.length ? [(snapshot.stories ?? []).some(story => story.is_active !== false) ? 1 : 0] : []}
+              onLayout={event => {viewportHeight.current = event.nativeEvent.layout.height;}}
+              onContentSizeChange={(_width, height) => {menuHeight.current = height;}}
+              onScrollBeginDrag={() => {activeTap.current = null;}}
+              onScrollEndDrag={event => {
+                menuOffset.current = event.nativeEvent.contentOffset.y;
+                if (activeTap.current === null) updateCategoryFromOffset(menuOffset.current);
+              }}
+              onMomentumScrollEnd={event => {
+                menuOffset.current = event.nativeEvent.contentOffset.y;
+                activeTap.current = null;
+                updateCategoryFromOffset(menuOffset.current);
+              }}
+              onScroll={event => {
+                const y = event.nativeEvent.contentOffset.y;
+                menuOffset.current = y;
+                if (activeTap.current === null || Math.abs(activeTap.current - y) <= 1) {
+                  activeTap.current = null;
+                  updateCategoryFromOffset(y);
+                }
+              }}
+              scrollEventThrottle={32}
+            >
               {(snapshot.stories ?? []).filter((story) => story.is_active !== false).length > 0 ? (
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  snapToInterval={156}
+                  decelerationRate="fast"
+                  style={styles.storyStrip}
                   contentContainerStyle={styles.stories}
                 >
                   {(snapshot.stories ?? [])
@@ -534,6 +618,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
                         key={story.id}
                         style={styles.story}
                         accessibilityRole="button"
+                        accessibilityLabel={story.text ?? 'История'}
                         onPress={() => {
                           const featured =
                             story.product_slug &&
@@ -544,58 +629,37 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
                           else setSelectedStory(story);
                         }}
                       >
-                        <Photo
-                          url={story.photo_url}
-                          apiUrl={config.apiUrl}
-                          style={styles.storyPhoto}
-                          styles={styles}
-                        />
-                        <View style={styles.storyShade} />
-                        <Text style={styles.storyText} numberOfLines={2}>
-                          {story.text}
-                        </Text>
+                        <StoryArtwork url={story.photo_url} apiUrl={config.apiUrl} title={story.text} styles={styles} />
                       </Pressable>
                     ))}
                 </ScrollView>
               ) : null}
               {categories.length ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.categories}
-                >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{selected: categoryId === null}}
-                    onPress={() => setCategoryId(null)}
-                    style={[styles.chip, categoryId === null && {backgroundColor: color}]}
-                  >
-                    <Text style={[styles.chipText, categoryId === null && styles.chipTextActive]}>Все</Text>
-                  </Pressable>
-                  {categories.map((category) => (
-                    <Pressable
-                      key={category.id}
-                      accessibilityRole="button"
-                      accessibilityState={{selected: categoryId === category.id}}
-                      onPress={() => setCategoryId(category.id)}
-                      style={[styles.chip, categoryId === category.id && {backgroundColor: color}]}
-                    >
-                      <Text style={[styles.chipText, categoryId === category.id && styles.chipTextActive]}>
-                        {category.name}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
+                <View style={styles.categoryBarShell} onLayout={event => {categoryBarHeight.current = event.nativeEvent.layout.height;}}>
+                  <View style={styles.categoryBar}>
+                    <ScrollView ref={categoryScroll} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categories}>
+                      {categories.map((category) => (
+                        <Pressable
+                          key={category.id}
+                          accessibilityRole="button"
+                          accessibilityState={{selected: categoryId === category.id}}
+                          onLayout={event => {chipOffsets.current[category.id] = {x: event.nativeEvent.layout.x, width: event.nativeEvent.layout.width};}}
+                          onPress={() => scrollToCategory(category.id)}
+                          style={[styles.chip, categoryId === category.id && {backgroundColor: color}]}
+                        >
+                          <Text style={[styles.chipText, categoryId === category.id && styles.chipTextActive]}>
+                            {category.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  </View>
+                </View>
               ) : null}
-              {visibleCategories.map((category) => (
-                <CategoryBlock
-                  key={category.id}
-                  category={category}
-                  apiUrl={config.apiUrl}
-                  color={color}
-                  styles={styles}
-                  onOpen={openProduct}
-                />
+              {categories.map((category) => (
+                <View key={category.id} onLayout={(event: LayoutChangeEvent) => {sectionOffsets.current[category.id] = event.nativeEvent.layout.y;}}>
+                  <CategoryBlock category={category} apiUrl={config.apiUrl} color={color} styles={styles} onOpen={openProduct} />
+                </View>
               ))}
               {!categories.length ? (
                 <View style={styles.empty}>
@@ -893,7 +957,7 @@ function CategoryBlock({
               <Text style={styles.cardTitle} numberOfLines={2}>
                 {product.name}
               </Text>
-              <Text style={[styles.cardPrice, {color}]}>
+              <Text style={[styles.cardPrice, stopped ? styles.cardStopped : {backgroundColor: color}]}>
                 {stopped ? 'Нет в наличии' : money(product.price)}
               </Text>
             </Pressable>
@@ -916,35 +980,37 @@ function createStyles(dark: boolean) {
   const border = dark ? '#473B40' : '#EEE8EA';
   return StyleSheet.create({
     screen: {flex: 1, backgroundColor: surface},
-    top: {paddingHorizontal: 17, paddingTop: 8, paddingBottom: 6},
-    topRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start'},
-    logo: {width: 135, height: 34},
-    brand: {fontSize: 24, fontWeight: '600', letterSpacing: -0.5},
-    branchButton: {paddingTop: 4, paddingBottom: 6, maxWidth: 280},
-    branchName: {fontSize: 14, fontWeight: '600'},
-    profileButton: {alignItems: 'center', padding: 8},
+    top: {paddingHorizontal: 16, height: 60, justifyContent: 'center', backgroundColor: dark ? surface : '#E5E7EB'},
+    topRow: {flexDirection: 'row', alignItems: 'center', gap: 12},
+    logo: {width: 32, height: 32},
+    branchButton: {flex: 1, minWidth: 0, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 5},
+    branchName: {fontSize: 14, fontWeight: '600', flexShrink: 1},
+    branchChevron: {fontSize: 20, fontWeight: '700'},
     navigation: {flexDirection: 'row', borderTopWidth: 1, borderTopColor: border},
     tab: {flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 54, gap: 3},
     tabIcon: {width: 23, height: 23},
     tabLabel: {fontSize: 12, fontWeight: '600'},
-    content: {paddingTop: 18},
-    stories: {paddingHorizontal: 20, gap: 12},
-    story: {width: 235, height: 118, borderRadius: 18, overflow: 'hidden', justifyContent: 'flex-end'},
+    storyStrip: {backgroundColor: dark ? surface : '#E5E7EB'},
+    stories: {paddingLeft: 21, paddingRight: 21, paddingTop: 8, paddingBottom: 24, gap: 12},
+    story: {width: 144, height: 192, borderRadius: 24, overflow: 'hidden', justifyContent: 'center', backgroundColor: raised},
     bannerPhoto: {width: '100%', aspectRatio: 2},
-    storyPhoto: {position: 'absolute', width: '100%', height: '100%'},
-    storyShade: {position: 'absolute', width: '100%', height: '100%', backgroundColor: 'rgba(0,0,0,.28)'},
-    storyText: {color: '#FFFFFF', fontSize: 20, fontWeight: '800', padding: 16},
-    categories: {paddingHorizontal: 20, paddingTop: 24, paddingBottom: 6, gap: 8},
-    chip: {paddingHorizontal: 16, paddingVertical: 11, backgroundColor: raised, borderRadius: 22},
-    chipText: {fontSize: 14, fontWeight: '700', color: text},
+    storyBackdrop: {position: 'absolute', width: '100%', height: '100%'},
+    storyForeground: {width: '100%', height: '100%'},
+    storyFallback: {color: text, fontSize: 18, fontWeight: '700', textAlign: 'center', padding: 12},
+    categoryBarShell: {backgroundColor: dark ? surface : '#E5E7EB'},
+    categoryBar: {backgroundColor: surface, borderTopLeftRadius: 32, borderTopRightRadius: 32, minHeight: 72, justifyContent: 'center'},
+    categories: {paddingHorizontal: 16, gap: 8, alignItems: 'center', minHeight: 72},
+    chip: {paddingHorizontal: 16, minHeight: 44, justifyContent: 'center', borderRadius: 32},
+    chipText: {fontSize: 14, fontWeight: '700', color: muted},
     chipTextActive: {color: '#FFFFFF'},
-    categoryBlock: {paddingHorizontal: 20, paddingTop: 26},
-    categoryTitle: {fontSize: 24, fontWeight: '800', color: text, marginBottom: 16},
-    grid: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 22},
-    card: {width: '48%'},
-    cardPhoto: {width: '100%', aspectRatio: 0.86, borderRadius: 16, overflow: 'hidden'},
-    cardTitle: {fontSize: 16, fontWeight: '700', color: text, marginTop: 10, minHeight: 42},
-    cardPrice: {fontSize: 16, fontWeight: '800', marginTop: 5},
+    categoryBlock: {paddingHorizontal: 8, paddingTop: 16, backgroundColor: surface},
+    categoryTitle: {fontSize: 30, fontWeight: '800', color: text, marginBottom: 8, marginLeft: 8},
+    grid: {flexDirection: 'row', flexWrap: 'wrap', columnGap: 4, rowGap: 4},
+    card: {width: '49%', padding: 8, borderRadius: 32, backgroundColor: surface, alignItems: 'center'},
+    cardPhoto: {width: '100%', aspectRatio: 1, borderRadius: 24, overflow: 'hidden', backgroundColor: surface},
+    cardTitle: {fontSize: 20, fontWeight: '700', color: text, marginTop: 8, minHeight: 56, textAlign: 'center'},
+    cardPrice: {fontSize: 16, fontWeight: '800', marginTop: 8, minHeight: 40, width: '100%', textAlign: 'center', textAlignVertical: 'center', color: '#FFFFFF', borderRadius: 24, overflow: 'hidden'},
+    cardStopped: {backgroundColor: raised, color: muted},
     disabled: {opacity: 0.45},
     fullImage: {width: '100%', height: '100%'},
     photoFallback: {backgroundColor: raised, alignItems: 'center', justifyContent: 'center'},
