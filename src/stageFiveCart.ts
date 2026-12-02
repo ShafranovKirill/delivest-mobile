@@ -234,6 +234,27 @@ export function maxSpend(cart: Cart, branchInfo: CartBranchInfo | undefined, loy
   return Math.max(0, Math.min(Math.floor(cart.total_amount * rule.max_percent / 10000), loyalty.balance - rewards));
 }
 
+export function promoMutation(code: string | null): {method: 'POST' | 'DELETE'; body?: {code: string}} {
+  return code == null ? {method: 'DELETE'} : {method: 'POST', body: {code: code.trim()}};
+}
+
+export function promoErrorMessage(remove: boolean, code?: string) {
+  if (remove) return 'Не удалось убрать промокод. Попробуйте ещё раз.';
+  switch (code) {
+    case 'promo_not_found': return 'Промокод не найден для этого филиала.';
+    case 'promo_inactive': return 'Этот промокод отключён.';
+    case 'promo_expired': return 'Срок действия промокода истёк.';
+    case 'promo_not_started': return 'Промокод ещё не действует.';
+    case 'promo_code_used':
+    case 'promo_exhausted':
+    case 'promo_client_limit':
+      return 'Лимит использований промокода исчерпан.';
+    case 'promo_not_owner': return 'Этот промокод предназначен для другого аккаунта.';
+    case 'promo_requires_client': return 'Войдите в аккаунт для применения промокода.';
+    default: return 'Не удалось применить промокод. Проверьте код и условия акции.';
+  }
+}
+
 export function checkoutAddress(address: Address | null) {
   if (!address) return null;
   const {id: _id, label: _label, ...fields} = address;

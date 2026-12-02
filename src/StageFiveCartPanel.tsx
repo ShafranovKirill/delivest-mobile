@@ -5,7 +5,7 @@ import {mediaUrl, money} from './storefront';
 import {getQuote} from './fulfillment';
 import type {useFulfillment} from './useFulfillment';
 import type {useStageFiveCart} from './useStageFiveCart';
-import {cartQuantityLabel, type Cart, type DraftLine} from './stageFiveCart';
+import {cartQuantityLabel, promoErrorMessage, type Cart, type DraftLine} from './stageFiveCart';
 import type {ApiRequest} from './diagnosticsApi';
 import {CheckoutForm, CheckoutSheet} from './CheckoutForm';
 import {getRunningPromotions} from './profile';
@@ -129,13 +129,14 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
   async function submitPromo(remove = false) {
     if (busy || (!remove && !promo.trim())) return;
     setPromoError('');
-    const success = await (remove ? basket.removePromo() : basket.applyPromo(promo));
+    let failureCode: string | undefined;
+    const success = await basket.changePromo(remove ? null : promo, code => {failureCode = code;});
     if (success) {
       if (remove) setPromo('');
       setPromoOpen(false);
       onOrderInteraction();
     } else {
-      setPromoError(remove ? 'Не удалось убрать промокод.' : 'Не удалось применить промокод. Проверьте код и условия акции.');
+      setPromoError(promoErrorMessage(remove, failureCode));
     }
   }
 
@@ -143,7 +144,7 @@ export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dar
   const promoControls = (
     <Pressable accessibilityRole="button" disabled={busy} onPress={() => {
       setPromoError('');
-      if (activePromo) setPromo(activePromo);
+      setPromo(activePromo ?? promoTarget?.code ?? '');
       setPromoOpen(true);
     }} style={[styles.promoTrigger, {backgroundColor: neutralSurface}, busy && styles.disabled]}>
       <Text style={[styles.promoLabel, {color: theme.text}]}>{activePromo ? `Промокод · ${activePromo}` : 'Ввести промокод'}</Text>

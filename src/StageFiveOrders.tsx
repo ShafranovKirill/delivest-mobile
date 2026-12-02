@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {ApiError, type ApiRequest, type DiagnosticsConfig} from './diagnosticsApi';
 import {
-  activeOrders, cancelOrder, deleteMethod, orderHistory, orderPayment, paymentAction, paymentUrl,
+  activeOrders, cancelOrder, deleteMethod, orderAddressLines, orderHistory, orderPayment, paymentAction, paymentUrl,
   readOrder, savedMethods, subscribeToOrders, type Order, type SavedMethod,
 } from './stageFiveOrders';
 import {money, type Branch} from './storefront';
@@ -340,7 +340,6 @@ export function StageFiveOrders({
       && active.some(row => row.id === order.id && row.can_cancel === true);
     const branch = order ? branchOf(order) : undefined;
     const delivery = order?.fulfillment_type === 'delivery';
-    const address = order?.address?.formatted || [order?.address?.street, order?.address?.house].filter(Boolean).join(', ');
     const timing = order ? when(delivery
       ? order.promised_delivery_at ?? order.estimated_delivery_at ?? order.cook_by
       : order.cook_by ?? order.estimated_ready_at, branch?.branch_info?.timezone) : null;
@@ -355,9 +354,9 @@ export function StageFiveOrders({
               <Text style={title}>{branchName(order)} · {statusLabels[order.status] ?? order.status}</Text>
               <Text style={subtle} accessibilityLiveRegion="polite">{paymentLabel(order, returning(order.id))}</Text>
               <Text style={subtle}>{fulfillmentLabels[order.fulfillment_type] ?? order.fulfillment_type}</Text>
-              {address || (!delivery && branch?.branch_info?.address) ? (
-                <Text style={subtle}>{address || branch?.branch_info?.address}</Text>
-              ) : null}
+              {orderAddressLines(order, branch?.branch_info?.address).map((line, index) => (
+                <Text key={index} style={subtle}>{line}</Text>
+              ))}
               {timing ? <Text style={subtle}>Получение · {timing}</Text> : null}
               {actionKind ? <Control
                 color={color} disabled={actionBusy}

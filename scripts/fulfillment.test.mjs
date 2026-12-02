@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addressAt, cartChanges, deliverySettings, fulfillmentMethods, getQuote, hasPoint, loadCart,
-  formatDeliveryAddress, splitStreetLine, storeAddress, suggestionsFor, updateCartMode,
+  addressAt, cartChanges, deliverySettings, encodeFulfillmentChoice, fulfillmentMethods, getQuote, hasPoint, loadCart,
+  formatDeliveryAddress, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor, updateCartMode,
 } from '../src/fulfillment.ts';
 
 test('checkout preserves house and apartment details from the combined street field', () => {
@@ -81,4 +81,39 @@ test('switches context on selected branch cart and reports differences without p
   ]);
   assert.match(cartChanges(previous, repriced).join(' '), /Маргарита.*Пепперони.*850/);
   assert.deepEqual(cartChanges(repriced, {...repriced}), []);
+});
+
+test('pickup is restored for its branch without looking up an address', async () => {
+  const saved = encodeFulfillmentChoice({mode: 'pickup', address: null});
+  const restored = await restoreFulfillmentChoice('north', saved, () => assert.fail('Unexpected address lookup'));
+  assert.deepEqual(restored, {branchId: 'north', mode: 'pickup', address: null, quote: null});
+});
+
+test('delivery restores the current saved address and leaves the quote to be recalculated', async () => {
+  const previous = {id: 'home', apartment: '1'};
+  const updated = {...previous, apartment: '12'};
+  const saved = encodeFulfillmentChoice({mode: 'delivery', address: previous, quote: {price: 500}});
+  assert.deepEqual(JSON.parse(saved), {mode: 'delivery', addressId: 'home'});
+  assert.deepEqual(await restoreFulfillmentChoice('center', saved, async () => [updated]), {
+    branchId: 'center', mode: 'delivery', address: updated, quote: null,
+  });
+  assert.equal(await restoreFulfillmentChoice('center', saved, async () => [{id: 'another'}]), null);
+  assert.equal(await restoreFulfillmentChoice('center', '{broken', () => assert.fail('Unexpected address lookup')), null);
+  assert.equal(encodeFulfillmentChoice({mode: 'delivery', address: {street: 'Ордынка'}}), null);
+});
+
+test('a different branch cart distinguishes missing lines from unavailable items', () => {
+  const burger = {key: 'regular', product_id: 'burger', name: 'Чизбургер', quantity: 1, total_price: 39000};
+  const fries = {...burger, key: 'fries', product_id: 'fries', name: 'Картофель фри'};
+  const previous = {id: 'center', total_amount: 78000, items: [burger, fries]};
+  const next = {id: 'north', total_amount: 78000, items: [{...fries, stopped: true}]};
+  assert.deepEqual(cartChanges(previous, next), [
+    'Чизбургер · отсутствует в корзине выбранного филиала',
+    'Картофель фри · недоступно в выбранном филиале',
+  ]);
+});
+
+test('confirming the current cart mode skips the context mutation', async () => {
+  const pickup = {id: 'cart', fulfillment_type: 'pickup', total_amount: 0, items: []};
+  assert.equal(await updateCartMode(() => assert.fail('Unexpected cart request'), pickup, 'pickup'), pickup);
 });

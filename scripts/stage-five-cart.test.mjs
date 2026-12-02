@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cartQuantityLabel, changeDraft, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, reconcileLine,
+  cartQuantityLabel, changeDraft, checkoutAddress, checkoutStorageKey, draftIdentity, emptyDraft, postCheckout, promoErrorMessage, promoMutation, reconcileLine,
   recoverCheckout, repeatOrderNotices, resolveCartAddition, serverLine, validPending,
 } from '../src/stageFiveCart.ts';
 
@@ -109,4 +109,25 @@ test('unknown checkout recovery selects only the branch and exact original opera
   assert.deepEqual(calls, [{path: '/client/orders/recovery?branch_id=branch', key: 'key'}]);
   assert.deepEqual(found, {id: 'same', url: null});
   await assert.rejects(() => recoverCheckout(async () => { throw new Error('not found'); }, operation));
+});
+
+test('delivery checkout sends address details while pickup sends no address', () => {
+  const fields = {street: 'Ордынка', house: '1', apartment: '12', entrance: '2', floor: '4',
+    intercom: '12#', comment: 'Не звонить', latitude: 55.74, longitude: 37.62};
+  assert.deepEqual(checkoutAddress({id: 'home', label: 'Дом', ...fields}), fields);
+  assert.equal(checkoutAddress(null), null);
+});
+
+test('promo changes trim input and removal sends no body', () => {
+  assert.deepEqual(promoMutation('  Qa10  '), {method: 'POST', body: {code: 'Qa10'}});
+  assert.deepEqual(promoMutation(null), {method: 'DELETE'});
+});
+
+test('promo feedback distinguishes common validation failures and allows retry on an unknown error', () => {
+  assert.match(promoErrorMessage(false, 'promo_not_found'), /не найден/);
+  assert.match(promoErrorMessage(false, 'promo_inactive'), /отключён/);
+  assert.match(promoErrorMessage(false, 'promo_expired'), /истёк/);
+  assert.match(promoErrorMessage(false, 'promo_code_used'), /лимит/i);
+  assert.match(promoErrorMessage(false, 'unexpected'), /проверьте код/i);
+  assert.match(promoErrorMessage(true), /убрать.*попробуйте/i);
 });

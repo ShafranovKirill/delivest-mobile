@@ -19,7 +19,7 @@ import {
   type ViewProps,
 } from 'react-native';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
-import type {DiagnosticsConfig, ApiRequest} from './diagnosticsApi';
+import {device, type DiagnosticsConfig, type ApiRequest} from './diagnosticsApi';
 import {FulfillmentPanel} from './FulfillmentPanel';
 import {CheckIcon} from './CheckIcon';
 import {useFulfillment} from './useFulfillment';
@@ -40,6 +40,7 @@ import {
   configuredPrice,
   fetchStorefront,
   initialSelection,
+  initialStorefrontBranch,
   mediaUrl,
   money,
   Product,
@@ -140,6 +141,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
       setTab('bonus');
     }
   }, [bonusTargetVersion]);
+  const branchStorageKey = cartStorageScope(config, owner) + '/last-branch';
   const [branchId, setBranchId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<StorefrontSnapshot | null>(null);
   const [knownBranches, setKnownBranches] = useState<Branch[]>([]);
@@ -259,21 +261,27 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
   );
 
   useEffect(() => {
-    if (branchId) void refresh(branchId, true);
+    if (branchId) {
+      void device.write(branchStorageKey, branchId).catch(() => undefined);
+      void refresh(branchId, true);
+    }
     return () => {
       generation.current += 1;
     };
-  }, [branchId, refresh]);
+  }, [branchId, branchStorageKey, refresh]);
 
   const initialize = useCallback(async () => {
     const requestGeneration = ++generation.current;
     setLoading(true);
     setError('');
     try {
-      const response = await api<StorefrontSnapshot>({path: '/client/storefront/v1/bootstrap'});
+      const [response, savedBranch] = await Promise.all([
+        api<StorefrontSnapshot>({path: '/client/storefront/v1/bootstrap'}),
+        device.read(branchStorageKey).catch(() => null),
+      ]);
       if (requestGeneration !== generation.current) return;
       setKnownBranches(response.branches ?? []);
-      const first = response.branches?.find((item) => item.is_active !== false);
+      const first = initialStorefrontBranch(response.branches ?? [], savedBranch);
       if (first) setBranchId(first.id);
       else {
         setError('Нет доступных филиалов');
@@ -285,7 +293,7 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
         setLoading(false);
       }
     }
-  }, [api]);
+  }, [api, branchStorageKey]);
 
   useEffect(() => {
     void initialize();
@@ -468,12 +476,12 @@ export function Storefront({config, api, owner, onLogout, bonusTargetVersion, or
     setTab('profile');
   }, []);
   const basket = useStageFiveCart({api, config, owner, branch, fulfillment, onOrder});
-  const needsFulfillment = !!branch?.id && !fulfillment.confirmed && fulfillment.methods.length > 0;
+  const needsFulfillment = !!branch?.id && fulfillment.choiceReady && !fulfillment.confirmed && fulfillment.methods.length > 0;
   const needsFulfillmentOnCartOpen = useRef(false);
   needsFulfillmentOnCartOpen.current = needsFulfillment && basket.ready && !basket.pending && !fulfillmentOpen;
   useEffect(() => {
     if (tab === 'basket' && needsFulfillmentOnCartOpen.current) setFulfillmentPrompt(true);
-  }, [tab, branch?.id, basket.ready]);
+  }, [tab, branch?.id, basket.ready, needsFulfillment]);
 
   async function repeatOrder(order: Order) {
     if (!branch || !await basket.repeatOrder(order)) return false;

@@ -23,7 +23,18 @@ export type Order = {
   estimated_ready_at?: string | null;
   estimated_delivery_at?: string | null;
   inserted_at?: string;
-  address?: {formatted?: string | null; street?: string | null; house?: string | null} | null;
+  comment?: string | null;
+  address?: {
+    formatted?: string | null;
+    city?: string | null;
+    street?: string | null;
+    house?: string | null;
+    apartment?: string | null;
+    entrance?: string | null;
+    floor?: string | null;
+    intercom?: string | null;
+    comment?: string | null;
+  } | null;
   items?: Array<{
     product_id?: string | null;
     title: string;
@@ -34,6 +45,28 @@ export type Order = {
     modifiers?: Array<{id?: string | null; modifier_id?: string | null; name?: string; title?: string; quantity?: number}>;
   }>;
 };
+
+export function orderAddressLines(order: Order, pickupAddress?: string | null) {
+  const {address} = order;
+  const street = address?.formatted?.trim() || [address?.city, address?.street, address?.house].filter(Boolean).join(', ');
+  const comment = order.comment?.trim();
+  if (order.fulfillment_type !== 'delivery') {
+    return [street || pickupAddress, comment && `Комментарий: ${comment}`].filter(Boolean);
+  }
+  const details = [
+    address?.apartment && `кв. ${address.apartment}`,
+    address?.entrance && `подъезд ${address.entrance}`,
+    address?.floor && `этаж ${address.floor}`,
+    address?.intercom && `домофон ${address.intercom}`,
+  ].filter(Boolean).join(', ');
+  const courierNote = address?.comment?.trim();
+  return [
+    street,
+    details,
+    courierNote && courierNote !== comment && `Курьеру: ${courierNote}`,
+    comment && `Комментарий: ${comment}`,
+  ].filter(Boolean);
+}
 
 export type SavedMethod = {id: string; title: string; last4?: string | null};
 type OrderPage = {data: Order[]; next_cursor?: string | null};

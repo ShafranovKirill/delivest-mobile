@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   configuredPrice,
   fetchStorefront,
+  initialStorefrontBranch,
   initialSelection,
   selectionValid,
   toggleModifier,
@@ -78,4 +79,15 @@ test('keeps the full selected schedule on unchanged branches and reloads it when
     return {data: [branch], revision: 'new'};
   }, branch.id, snapshot);
   assert.equal(changed.selected_branch.branch_info.delivery_time, 40);
+});
+
+test('storefront restores a saved branch and falls back when it is unavailable', () => {
+  const center = {id: 'center', name: 'Центр'};
+  const north = {id: 'north', name: 'Север', is_active: true};
+  const closed = {id: 'closed', name: 'Закрытый филиал', is_active: false};
+  const branches = [closed, center, north];
+  assert.equal(initialStorefrontBranch(branches, 'north'), north);
+  assert.equal(initialStorefrontBranch(branches, 'closed'), center);
+  assert.equal(initialStorefrontBranch(branches, 'removed'), center);
+  assert.equal(initialStorefrontBranch([closed], null), undefined);
 });

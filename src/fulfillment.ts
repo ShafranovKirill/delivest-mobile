@@ -51,6 +51,33 @@ export type DeliveryQuote = {
   zone_color?: string | null;
 };
 
+export type FulfillmentChoice = {
+  branchId: string;
+  mode: Exclude<Mode, 'dine_in'>;
+  address: Address | null;
+  quote: DeliveryQuote | null;
+};
+
+export function encodeFulfillmentChoice(choice: FulfillmentChoice) {
+  if (choice.mode === 'pickup') return JSON.stringify({mode: 'pickup'});
+  return choice.address?.id ? JSON.stringify({mode: 'delivery', addressId: choice.address.id}) : null;
+}
+
+export async function restoreFulfillmentChoice(
+  branchId: string, raw: string | null, loadAddresses: () => Promise<Address[]>,
+): Promise<FulfillmentChoice | null> {
+  let saved: {mode?: unknown; addressId?: unknown} | null;
+  try {
+    saved = raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+  if (saved?.mode === 'pickup') return {branchId, mode: 'pickup', address: null, quote: null};
+  if (saved?.mode !== 'delivery' || typeof saved.addressId !== 'string' || !saved.addressId) return null;
+  const address = (await loadAddresses()).find(item => item.id === saved.addressId);
+  return address ? {branchId, mode: 'delivery', address, quote: null} : null;
+}
+
 export type CartLine = {key?: string; product_id: string; name: string; quantity: number; total_price: number; unavailable?: boolean; stopped?: boolean};
 export type FulfillmentCart = {
   id: string;
@@ -174,8 +201,10 @@ export function cartChanges(previous: FulfillmentCart | null, next: FulfillmentC
   const changes: string[] = [];
   for (const [key, line] of before) {
     const current = after.get(key);
-    if (!current || current.stopped || current.unavailable) {
-      if (!line.stopped && !line.unavailable) changes.push(`${line.name} · недоступно в выбранной корзине`);
+    if (!current) {
+      if (!line.stopped && !line.unavailable) changes.push(`${line.name} · отсутствует в корзине выбранного филиала`);
+    } else if (current.stopped || current.unavailable) {
+      if (!line.stopped && !line.unavailable) changes.push(`${line.name} · недоступно в выбранном филиале`);
     } else if (line.quantity !== current.quantity || line.total_price !== current.total_price) {
       changes.push(`${line.name} · изменилось количество или цена`);
     }

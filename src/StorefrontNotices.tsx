@@ -1,8 +1,7 @@
 import React from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View} from 'react-native';
 import type {BranchNotice} from './orderTime';
-import {formatDeliveryAddress} from './fulfillment';
-import type {FulfillmentChoice} from './useFulfillment';
+import {formatDeliveryAddress, type FulfillmentChoice} from './fulfillment';
 import type {Order} from './stageFiveOrders';
 import {money, type Branch} from './storefront';
 

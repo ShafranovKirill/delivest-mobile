@@ -9,7 +9,7 @@ import type {Branch, Product, Selection, StorefrontSnapshot} from './storefront'
 import type {useFulfillment} from './useFulfillment';
 import {
   cartStorageKey, cartStorageScope, changeDraft, changesToCart, checkoutAddress, checkoutStorageKey,
-  draftIdentity, emptyDraft, fetchCart, maxSpend, postCheckout, reconcileLine, recoverCheckout, resolveCartAddition, serverLine,
+  draftIdentity, emptyDraft, fetchCart, maxSpend, postCheckout, promoMutation, reconcileLine, recoverCheckout, resolveCartAddition, serverLine,
   repeatOrderNotices, setCartContext, validPending,
 } from './stageFiveCart';
 import type {Order} from './stageFiveOrders';
@@ -195,7 +195,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     return value;
   }, [api, branchId, fulfillment.confirmed?.mode, persist, scopedBranch]);
 
-  const run = useCallback(async function <T>(task: () => Promise<T>, fallback: string): Promise<T | undefined> {
+  const run = useCallback(async function <T>(task: () => Promise<T>, fallback: string, onFailure?: (code?: string) => void): Promise<T | undefined> {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -204,7 +204,8 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
       return await task();
     } catch (reason) {
       if (state.current.mounted && state.current.pendingKey === pendingKey) {
-        setError(reason instanceof ApiError ? fallback : reason instanceof Error ? reason.message : fallback);
+        if (onFailure) onFailure(reason instanceof ApiError ? reason.code : undefined);
+        else setError(reason instanceof ApiError ? fallback : reason instanceof Error ? reason.message : fallback);
       }
     } finally {
       lock.current = false;
@@ -305,6 +306,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
   const updateCart = useCallback(async (
     suffix: string | ((cart: Cart) => string), method: 'PUT' | 'POST' | 'DELETE', body?: unknown,
     failure = 'Не удалось применить изменение. Проверьте условия акции и повторите.',
+    onFailure?: (code?: string) => void,
   ) => {
     if (!scopedBranch || pending || !checkoutReady) return false;
     return (await run(async () => {
@@ -318,7 +320,7 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
       });
       setPreview(null);
       return true;
-    }, failure)) === true;
+    }, failure, onFailure)) === true;
   }, [api, checkoutReady, loadDraft, pending, persist, run, scopedBranch, sync]);
 
   const editProduct = useCallback((line: DraftLine, product: Product, selection: Selection) => {
@@ -516,8 +518,10 @@ export function useStageFiveCart({api, config, owner, branch, fulfillment, onOrd
     maxStars: draft.cart ? maxSpend(draft.cart, atBranch(branch), paymentConfig.loyalty) : 0,
     ready: checkoutReady && (!scopedBranch || stored?.key === scopedBranch),
     refreshPayment, submit, retry, acknowledgeReceipt, clearPreview,
-    applyPromo: (code: string) => updateCart('/promo_code', 'POST', {code: code.trim()}),
-    removePromo: () => updateCart('/promo_code', 'DELETE'),
+    changePromo: (code: string | null, onFailure: (code?: string) => void) => {
+      const {method, body} = promoMutation(code);
+      return updateCart('/promo_code', method, body, undefined, onFailure);
+    },
     chooseGifts: (promotionId: string, productIds: string[]) =>
       updateCart(`/promotions/${encodeURIComponent(promotionId)}/gifts`, 'PUT', {product_ids: productIds}),
     removeSaved: (method: string) => run(async () => {

@@ -3,10 +3,10 @@ import {AppState} from 'react-native';
 import {device} from './diagnosticsApi';
 import type {ApiRequest} from './diagnosticsApi';
 import {
-  addressAt, cartChanges, deliverySettings, fulfillmentMethods, getQuote, getSavedAddresses,
-  hasPoint, loadCart, splitStreetLine, storeAddress, suggestionsFor,
+  addressAt, cartChanges, deliverySettings, encodeFulfillmentChoice, fulfillmentMethods, getQuote, getSavedAddresses,
+  hasPoint, loadCart, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor,
 } from './fulfillment';
-import type {Address, DeliveryQuote, FulfillmentCart, Mode} from './fulfillment';
+import type {Address, DeliveryQuote, FulfillmentCart, FulfillmentChoice, Mode} from './fulfillment';
 import {branchNotice, orderTimes} from './orderTime';
 import type {Branch, StorefrontSnapshot} from './storefront';
 
@@ -16,13 +16,6 @@ type CustomerMode = Exclude<Mode, 'dine_in'>;
 function customerMethods(branch: Branch | null | undefined): CustomerMode[] {
   return fulfillmentMethods(branch).filter((mode): mode is CustomerMode => mode !== 'dine_in');
 }
-export type FulfillmentChoice = {
-  branchId: string;
-  mode: CustomerMode;
-  address: Address | null;
-  quote: DeliveryQuote | null;
-};
-
 const defaultMessage = 'Не удалось обновить условия получения. Попробуйте ещё раз.';
 
 function manualAddress(text: string): Address | null {
@@ -63,12 +56,12 @@ export function useFulfillment(
   const [error, setError] = useState('');
   const [changes, setChanges] = useState<string[]>([]);
   const [choices, setChoices] = useState<Record<string, FulfillmentChoice>>({});
+  const [loadedChoiceKey, setLoadedChoiceKey] = useState<string | null>(null);
   const suggestionGeneration = useRef(0);
   const quoteGeneration = useRef(0);
   const addressGeneration = useRef(0);
   const draftGeneration = useRef(0);
   const lastCart = useRef<{branchId: string; cart: FulfillmentCart | null} | null>(null);
-  const comparisonCart = useRef<FulfillmentCart | null>(null);
   const confirmationPending = useRef(false);
   const latestBranch = useRef(branch?.id);
   latestBranch.current = branch?.id;
@@ -78,7 +71,11 @@ export function useFulfillment(
   const currentBranch = latestDetails?.branch ?? branch;
   const methods = useMemo(() => customerMethods(currentBranch), [currentBranch]);
   const settings = deliverySettings(currentBranch, latestDetails?.addressMap ?? options.addressMap);
-  const savedChoice = branchId ? choices[branchId] : undefined;
+  const addressSelectionKey = options.addressSelectionKey;
+  const choiceScope = addressSelectionKey ? addressSelectionKey + '/fulfillment/' : '';
+  const choiceKey = branchId ? choiceScope + encodeURIComponent(branchId) : null;
+  const savedChoice = choiceKey ? choices[choiceKey] : undefined;
+  const choiceReady = !addressSelectionKey || !choiceKey || !!savedChoice || loadedChoiceKey === choiceKey;
   const confirmed = savedChoice && methods.includes(savedChoice.mode) &&
     (savedChoice.mode !== 'delivery' || (savedChoice.address && isComplete(savedChoice.address, settings.requiresCoordinates)))
     ? savedChoice : null;
@@ -86,6 +83,19 @@ export function useFulfillment(
     () => address ?? (!settings.requiresCoordinates ? manualAddress(query) : null),
     [address, query, settings.requiresCoordinates],
   );
+
+  useEffect(() => {
+    if (!addressSelectionKey || !branchId || !choiceKey || savedChoice) return;
+    let active = true;
+    void device.read(choiceKey)
+      .then(raw => active ? restoreFulfillmentChoice(branchId, raw, () => getSavedAddresses(api)) : null)
+      .then(choice => {
+        if (active && choice) setChoices(previous => previous[choiceKey] ? previous : {...previous, [choiceKey]: choice});
+      })
+      .catch(() => undefined)
+      .finally(() => { if (active) setLoadedChoiceKey(choiceKey); });
+    return () => { active = false; };
+  }, [addressSelectionKey, api, branchId, choiceKey, savedChoice]);
 
   const invalidateDraft = useCallback(() => {
     draftGeneration.current += 1;
@@ -110,7 +120,6 @@ export function useFulfillment(
 
   const setMode = useCallback((value: CustomerMode) => {
     if (value === mode) return;
-    if (lastCart.current) comparisonCart.current ??= lastCart.current.cart;
     addressGeneration.current += 1;
     setLocating(false);
     setChanges([]);
@@ -244,8 +253,7 @@ export function useFulfillment(
       const freshCart = await loadCart(api, branchId, true);
       if (!active()) return false;
       if (lastCart.current?.branchId !== branchId && lastCart.current) {
-        comparisonCart.current ??= lastCart.current.cart;
-        setChanges(cartChanges(comparisonCart.current, freshCart));
+        setChanges(cartChanges(lastCart.current.cart, freshCart));
       }
       lastCart.current = {branchId, cart: freshCart};
       setCart(freshCart);
@@ -342,19 +350,21 @@ export function useFulfillment(
         }
       }
       if (!active()) return false;
-      if (value?.id && options.addressSelectionKey) {
-        await device.write(options.addressSelectionKey, value.id).catch(() => undefined);
+      const choice = {branchId: targetId, mode, address: value, quote: resultQuote};
+      const targetKey = choiceScope + encodeURIComponent(targetId);
+      if (addressSelectionKey) {
+        await Promise.all([
+          device.write(targetKey, encodeFulfillmentChoice(choice)),
+          value?.id ? device.write(addressSelectionKey, value.id) : Promise.resolve(),
+        ]).catch(() => undefined);
         if (!active()) return false;
       }
       if (value) {
         changeAddress(value);
         changeQuery(value.label);
       }
-      setChoices(previous => ({...previous, [targetId]: {branchId: targetId, mode, address: value, quote: resultQuote}}));
-      if (targetId !== branchId) {
-        if (lastCart.current) comparisonCart.current ??= lastCart.current.cart;
-        onBranchChange(targetId);
-      }
+      setChoices(previous => ({...previous, [targetKey]: choice}));
+      if (targetId !== branchId) onBranchChange(targetId);
       return true;
     } catch {
       if (active()) setError(defaultMessage);
@@ -363,12 +373,12 @@ export function useFulfillment(
       confirmationPending.current = false;
       setConfirming(false);
     }
-  }, [api, branchId, candidateAddress, mode, onBranchChange, options.addressMap, options.addressSelectionKey, settings.requiresCoordinates]);
+  }, [addressSelectionKey, api, branchId, candidateAddress, choiceScope, mode, onBranchChange, options.addressMap, settings.requiresCoordinates]);
 
   return {
     mode, query, address, suggestions, suggestionError, savedAddresses, quote, schedule,
     busy: loadingQuote || locating || confirming, confirming, locating, error, changes,
-    confirmed, methods, ...settings,
+    confirmed, choiceReady, methods, ...settings,
     branchNotice: notice, addressBookError, savingAddress,
     clearAddressBookError: () => setAddressBookError(''),
     setMode, setQuery, selectAddress, selectPoint, loadSaved, saveDeliveryAddress, refresh, confirm,

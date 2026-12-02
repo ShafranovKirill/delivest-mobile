@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activeOrders, orderPayment, paymentAction, paymentUrl, readOrder, subscribeToOrders} from '../src/stageFiveOrders.ts';
+import {activeOrders, cancelOrder, orderAddressLines, orderHistory, orderPayment, paymentAction, paymentUrl, readOrder, subscribeToOrders} from '../src/stageFiveOrders.ts';
 
 test('loads unfinished orders across branches and follows cursor beyond recent hours', async () => {
   const requests = [];
@@ -88,4 +88,41 @@ test('socket join and canonical refresh ignore duplicate events for the same ord
     globalThis.WebSocket = OriginalSocket;
   }
   assert.equal(connection.closed, true);
+});
+
+test('delivery details show the complete saved order address and both comments', () => {
+  const response = {fulfillment_type: 'delivery', comment: 'Без лука', address: {
+    formatted: 'Москва, Большая Ордынка, 1', apartment: '12', entrance: '2', floor: '4',
+    intercom: '12#', comment: 'Не звонить',
+  }};
+  assert.deepEqual(orderAddressLines(response, 'Адрес филиала'), [
+    'Москва, Большая Ордынка, 1', 'кв. 12, подъезд 2, этаж 4, домофон 12#',
+    'Курьеру: Не звонить', 'Комментарий: Без лука',
+  ]);
+  assert.deepEqual(orderAddressLines({...response, comment: 'Не звонить'}), [
+    'Москва, Большая Ордынка, 1', 'кв. 12, подъезд 2, этаж 4, домофон 12#', 'Комментарий: Не звонить',
+  ]);
+});
+
+test('pickup shows the branch address and an optional order comment', () => {
+  assert.deepEqual(orderAddressLines({fulfillment_type: 'pickup', address: null, comment: '  Без лука  '}, 'Адрес филиала'),
+    ['Адрес филиала', 'Комментарий: Без лука']);
+  assert.deepEqual(orderAddressLines({fulfillment_type: 'delivery', address: {city: 'Москва', street: 'Ордынка', house: '1'}},
+    'Адрес филиала'), ['Москва, Ордынка, 1']);
+});
+
+test('cancellation and history use the scoped order path and preserve the returned status', async () => {
+  const cancelled = {id: 'center/1', status: 'cancelled'};
+  const completed = {id: 'north/1', status: 'completed'};
+  const calls = [];
+  const api = async request => {
+    calls.push(request);
+    return request.method === 'POST' ? {data: cancelled} : {data: [cancelled, completed], next_cursor: null};
+  };
+  assert.deepEqual(await cancelOrder(api, cancelled.id), cancelled);
+  assert.deepEqual((await orderHistory(api, 'page+2')).data, [cancelled, completed]);
+  assert.deepEqual(calls, [
+    {path: '/client/orders/center%2F1/cancel', method: 'POST'},
+    {path: '/client/orders?limit=6&cursor=page%2B2'},
+  ]);
 });

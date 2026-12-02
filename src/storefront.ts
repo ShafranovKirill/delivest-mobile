@@ -18,6 +18,11 @@ export type Branch = {
     fulfillment_methods?: string[] | null;
   };
 };
+export function initialStorefrontBranch(branches: Branch[], savedId: string | null) {
+  const available = branches.filter(branch => branch.is_active !== false);
+  return available.find(branch => branch.id === savedId) ?? available[0];
+}
+
 export type Modifier = {
   id: string;
   name: string;
