@@ -11,7 +11,7 @@ function load(name, dependencies = {}) {
   });
   const exports = {};
   runInNewContext(outputText, {
-    exports, require: id => dependencies[id], setInterval, clearInterval,
+    exports, require: id => dependencies[id], AbortController, setInterval, clearInterval, setTimeout, clearTimeout,
   }, {filename: name});
   return exports;
 }
@@ -69,7 +69,7 @@ const config = {apiUrl: 'https://test.example', registryAppId: 'registry'};
 const owner = 'guest-a';
 const branch = {id: 'branch-a'};
 const fulfillment = {confirmed: {mode: 'pickup', branchId: branch.id}};
-const model = load('stageFiveCart');
+const model = load('cart/cart');
 const pendingKey = model.checkoutStorageKey(config, owner);
 const order = {owner, key: 'operation', branch: branch.id, body: {branch_id: branch.id, cart_id: 'cart', cart_revision: 'rev'}};
 
@@ -86,10 +86,10 @@ function cartFixture(handler) {
     },
   };
   const diagnostics = load('diagnosticsApi', {'react-native': {NativeModules: {StageDiagnostics: device}}});
-  const cart = load('useStageFiveCart', {
-    './stageFiveCart': model,
-    './diagnosticsApi': diagnostics,
-    './fulfillment': {fulfillmentMethods: () => ['pickup']},
+  const cart = load('cart/useCart', {
+    './cart': model,
+    '../diagnosticsApi': diagnostics,
+    '../fulfillment/fulfillment': {fulfillmentMethods: () => ['pickup']},
     react: runtime.hooks,
     'react-native': {AppState: {addEventListener: () => ({remove() {}})}},
   });
@@ -99,7 +99,7 @@ function cartFixture(handler) {
   };
   return {
     ...cart, storage, calls, orders,
-    render: () => runtime.render(() => cart.useStageFiveCart({
+    render: () => runtime.render(() => cart.useCart({
       api, config, owner, branch, fulfillment, onOrder: id => orders.push(id),
     })),
   };
@@ -125,7 +125,7 @@ test('logout removes each private scope and an in-flight receipt cannot recreate
   await tick();
   const submitting = app.render().retry();
   await started;
-  await app.clearStageFiveDrafts(config, owner);
+  await app.clearPrivateDrafts(config, owner);
   release();
   assert.equal(await submitting, false);
   assert.deepEqual([...app.storage.keys()], [otherOwner]);
@@ -245,4 +245,183 @@ test('a transient push SDK failure preserves the registration, with rotation and
   } finally {
     runtime.unmount();
   }
+});
+
+async function navigationFixture(initialUrl, request) {
+  const runtime = hookRuntime();
+  const links = await import('../src/mobileLinks.ts');
+  const storage = new Map();
+  let listener;
+  const device = {
+    read: async key => storage.get(key) ?? null,
+    write: async (key, value) => value === null ? storage.delete(key) : storage.set(key, value),
+  };
+  const diagnostics = load('diagnosticsApi', {'react-native': {NativeModules: {StageDiagnostics: device}}});
+  const {useMobileNavigation} = load('useMobileNavigation', {
+    react: runtime.hooks,
+    'react-native': {Linking: {
+      getInitialURL: () => initialUrl,
+      addEventListener: (event, callback) => {
+        assert.equal(event, 'url');
+        listener = callback;
+        return {remove() { listener = undefined; }};
+      },
+    }},
+    './diagnosticsApi': diagnostics,
+    './mobileLinks': links,
+  });
+  return {
+    render: (overrides = {}) => runtime.render(() => useMobileNavigation({
+      active: true, ready: true, sessionId: 'session-a', linkHost: 'demo.example',
+      storageKey: 'target', request, ...overrides,
+    })),
+    emit: url => listener({url}),
+    storage,
+  };
+}
+
+test('launch intent and URL event open a campaign once during restoration', async () => {
+  const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
+  const url = `https://demo.example/mobile/campaign/${campaign}`;
+  let restore;
+  const calls = [];
+  const app = await navigationFixture(new Promise(resolve => { restore = resolve; }), async options => {
+    calls.push(options.path);
+    return {data: {type: 'show_bonus'}};
+  });
+  app.render();
+  app.emit(url);
+  restore(url);
+  await tick();
+  app.render();
+  await tick();
+  assert.equal(app.render().bonusTargetVersion, 1);
+  assert.deepEqual(calls, [`/client/mobile/campaigns/${campaign}/open`]);
+  assert.equal(app.storage.has('target'), false);
+});
+
+test('a campaign link can be reopened after a network failure and deduplicates pending requests', async () => {
+  const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
+  const url = `https://demo.example/mobile/campaign/${campaign}`;
+  let calls = 0;
+  let finishRetry;
+  const app = await navigationFixture(url, async () => {
+    if (++calls === 1) throw new Error('offline');
+    return new Promise(resolve => { finishRetry = resolve; });
+  });
+  app.render();
+  await tick();
+  app.render();
+  await tick();
+  assert.equal(JSON.parse(app.storage.get('target')).id, campaign);
+
+  app.emit(url);
+  await tick();
+  app.render();
+  assert.equal(calls, 2);
+  app.emit(url);
+  await tick();
+  app.render();
+  assert.equal(calls, 2);
+
+  finishRetry({data: {type: 'show_bonus'}});
+  await tick();
+  assert.ok(app.render().bonusTargetVersion > 0);
+  assert.equal(app.storage.has('target'), false);
+});
+
+test('a late campaign response cannot change navigation after switching owners', async () => {
+  const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
+  const orderId = '09743451-10b7-4a0f-9f62-af675dcbadbf';
+  let respond;
+  const app = await navigationFixture(null, () => new Promise(resolve => { respond = resolve; }));
+  app.render();
+  await tick();
+  app.emit(`https://demo.example/mobile/campaign/${campaign}`);
+  await tick();
+  const old = app.render();
+  await old.clear();
+  app.render({sessionId: 'session-b'});
+  app.emit(`https://demo.example/mobile/orders/demo-center/${orderId}`);
+  await tick();
+  app.render({sessionId: 'session-b'});
+  respond({data: {type: 'apply_promo', value: 'PRIVATE'}});
+  await tick();
+  const current = app.render({sessionId: 'session-b'});
+  assert.equal(current.orderTarget.id, orderId);
+  assert.equal(current.destination, null);
+  assert.equal(app.storage.has('target'), false);
+});
+
+test('a payment return waits for a restored session and exposes the exact order once', async () => {
+  const orderId = '09743451-10b7-4a0f-9f62-af675dcbadbf';
+  const app = await navigationFixture(`https://demo.example/mobile/orders/demo-center/${orderId}?payment=return`, () => {
+    assert.fail('Only the order screen reads the linked order');
+  });
+  app.render({sessionId: null});
+  await tick();
+  assert.equal(app.render({sessionId: null}).orderTarget, null);
+  assert.equal(JSON.parse(app.storage.get('target')).id, orderId);
+  app.render();
+  await tick();
+  const restored = app.render().orderTarget;
+  assert.equal(restored.id, orderId);
+  assert.equal(app.render().orderTarget, restored);
+  assert.equal(app.storage.has('target'), false);
+});
+
+test('catalog restores a saved branch offline and revalidates the same snapshot on reconnect', async () => {
+  const runtime = hookRuntime();
+  const storefront = await import('../src/storefront.ts');
+  const scope = `${config.apiUrl}/${config.registryAppId}`;
+  const branchStorageKey = `${scope}/${owner}/last-branch`;
+  const catalogKey = `${scope}/catalog/branch-a`;
+  const savedAt = Date.now() - 60_000;
+  const branch = {id: 'branch-a', slug: 'north'};
+  const revisions = {branches: 'branches-v1', stories: 'stories-v1', menu: 'menu-v1', franchise: 'brand-v1'};
+  const snapshot = {branches: [branch], selected_branch: branch, menu: [], revisions};
+  const storage = new Map([
+    [branchStorageKey, branch.id],
+    [catalogKey, JSON.stringify({version: 1, registration: config.registryAppId, savedAt, snapshot})],
+  ]);
+  const device = {
+    read: async key => storage.get(key) ?? null,
+    write: async (key, value) => storage.set(key, value),
+  };
+  const reactNative = {
+    AppState: {currentState: 'active', addEventListener: () => ({remove() {}})},
+    NativeModules: {StageDiagnostics: device},
+  };
+  const diagnostics = load('diagnosticsApi', {'react-native': reactNative});
+  const {useCatalog} = load('menu/useCatalog', {
+    react: runtime.hooks, 'react-native': reactNative,
+    '../diagnosticsApi': diagnostics, '../storefront': storefront,
+  });
+  const calls = [];
+  const api = async ({path}) => {
+    calls.push(path);
+    return {revisions};
+  };
+  const onReconnect = () => {};
+  const render = online => runtime.render(() => useCatalog({
+    api, config, online, onReconnect, branchStorageKey, writePrivate: device.write,
+  }));
+  render(false);
+  await tick();
+  render(false);
+  await tick();
+  const cached = render(false);
+  assert.equal(cached.branch.id, branch.id);
+  assert.equal(cached.cachedAt, savedAt);
+  assert.deepEqual(calls, []);
+
+  render(true);
+  await tick();
+  const refreshed = render(true);
+  assert.equal(refreshed.branch.id, branch.id);
+  assert.equal(refreshed.cachedAt, null);
+  assert.deepEqual(calls, ['/client/storefront/v1/manifest?branch_id=branch-a']);
+  assert.ok(JSON.parse(storage.get(catalogKey)).savedAt > savedAt);
+  assert.equal(storage.get(branchStorageKey), 'branch-a');
+  runtime.unmount();
 });

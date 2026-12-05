@@ -1,8 +1,8 @@
 import React from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View} from 'react-native';
 import type {BranchNotice} from './orderTime';
-import {formatDeliveryAddress, type FulfillmentChoice} from './fulfillment';
-import {guestOrderStatus, guestOrderTiming, guestPaymentStatus, type Order} from './stageFiveOrders';
+import {formatDeliveryAddress, type FulfillmentChoice} from './fulfillment/fulfillment';
+import {guestOrderStatus, guestOrderTiming, guestPaymentStatus, type Order} from './orders/orders';
 import {money, type Branch} from './storefront';
 
 type Theme = {color: string; dark: boolean};

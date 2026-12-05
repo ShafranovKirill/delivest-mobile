@@ -1,32 +1,32 @@
-import {BasketLoader} from './BasketLoader';
-import {draftTotals} from './stageFiveCart';
+import {BasketLoader} from '../BasketLoader';
+import {draftTotals} from './cart';
 import React, {useEffect, useMemo, useState} from 'react';
 import {Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {CheckIcon} from './CheckIcon';
-import type {ApiRequest} from './diagnosticsApi';
-import {formatDeliveryAddress, getQuote, type Address, type DeliveryQuote} from './fulfillment';
-import {getDocument, type DocumentKind} from './profile';
-import {orderTimes} from './orderTime';
-import {cartQuantityLabel, type Payment} from './stageFiveCart';
-import {mediaUrl, money, type Branch} from './storefront';
-import type {useFulfillment} from './useFulfillment';
-import type {CheckoutOptions, useStageFiveCart} from './useStageFiveCart';
+import {CheckIcon} from '../CheckIcon';
+import type {ApiRequest} from '../diagnosticsApi';
+import {formatDeliveryAddress, getQuote, type Address, type DeliveryQuote} from '../fulfillment/fulfillment';
+import {getDocument, type DocumentKind} from '../profile/profile';
+import {orderTimes} from '../orderTime';
+import {cartQuantityLabel, type Payment} from './cart';
+import {mediaUrl, money, type Branch} from '../storefront';
+import type {useFulfillment} from '../fulfillment/useFulfillment';
+import type {CheckoutOptions, useCart} from './useCart';
 
 const artwork = {
-  delivery: require('./icons/checkout/courier.webp'),
-  pickup: require('./icons/checkout/restaurant.webp'),
-  clock: require('./icons/checkout/clock.webp'),
-  cart: require('./icons/checkout/basket-filled.png'),
-  cash: require('./icons/checkout/cash-banknote-filled.png'),
-  card: require('./icons/checkout/credit-card-filled.png'),
-  comment: require('./icons/checkout/message-filled.png'),
+  delivery: require('../icons/checkout/courier.webp'),
+  pickup: require('../icons/checkout/restaurant.webp'),
+  clock: require('../icons/checkout/clock.webp'),
+  cart: require('../icons/checkout/basket-filled.png'),
+  cash: require('../icons/checkout/cash-banknote-filled.png'),
+  card: require('../icons/checkout/credit-card-filled.png'),
+  comment: require('../icons/checkout/message-filled.png'),
 };
 const payments: Record<Payment, string> = {cash: 'Наличными', card_offline: 'Картой при получении', online: 'Онлайн'};
 type Theme = ReturnType<typeof palette>;
 type Mode = 'delivery' | 'pickup';
 type Fulfillment = ReturnType<typeof useFulfillment>;
-type Basket = ReturnType<typeof useStageFiveCart>;
+type Basket = ReturnType<typeof useCart>;
 type Picker = 'time' | 'payment' | 'offer' | 'consent';
 
 function palette(dark: boolean) {

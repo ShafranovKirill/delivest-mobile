@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
-import {BasketLoader} from './BasketLoader';
+import {BasketLoader} from '../BasketLoader';
 
 export type AccountTheme = {color: string; dark: boolean};
 type Styles = ReturnType<typeof profileStyles>;

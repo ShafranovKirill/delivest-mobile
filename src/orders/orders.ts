@@ -1,4 +1,4 @@
-import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
+import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
 
 export type Order = {
   id: string;

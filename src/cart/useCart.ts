@@ -1,21 +1,21 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import {ApiError, device, diagnosticStorage} from './diagnosticsApi';
-import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
-import {deliverySettings, fulfillmentMethods, getQuote} from './fulfillment';
-import {orderTimes} from './orderTime';
-import {configuredPrice, selectionValid} from './storefront';
-import type {Branch, Product, Selection, StorefrontSnapshot} from './storefront';
-import type {useFulfillment} from './useFulfillment';
+import {ApiError, device, diagnosticStorage} from '../diagnosticsApi';
+import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
+import {deliverySettings, fulfillmentMethods, getQuote} from '../fulfillment/fulfillment';
+import {orderTimes} from '../orderTime';
+import {configuredPrice, selectionValid} from '../storefront';
+import type {Branch, Product, Selection, StorefrontSnapshot} from '../storefront';
+import type {useFulfillment} from '../fulfillment/useFulfillment';
 import {
   cartStorageKey, cartStorageScope, changeDraft, changesToCart, checkoutAddress, checkoutStorageKey,
   draftIdentity, emptyDraft, fetchCart, maxSpend, postCheckout, promoMutation, reconcileLine, recoverCheckout, resolveCartAddition, serverLine,
   repeatOrderNotices, setCartContext, validPending,
-} from './stageFiveCart';
-import type {Order} from './stageFiveOrders';
+} from './cart';
+import type {Order} from '../orders/orders';
 import type {
   Cart, CartBranchInfo, CartDraft, CheckoutBody, CheckoutPending, DraftLine, Payment, SavedMethod,
-} from './stageFiveCart';
+} from './cart';
 
 type Options = {
   api: ApiRequest;
@@ -78,7 +78,7 @@ export function privateStorageWriter(config: DiagnosticsConfig, owner: string) {
   });
 }
 
-export async function clearStageFiveDrafts(config: DiagnosticsConfig, owner: string) {
+export async function clearPrivateDrafts(config: DiagnosticsConfig, owner: string) {
   const scope = cartStorageScope(config, owner);
   draftEpoch.set(scope, (draftEpoch.get(scope) ?? 0) + 1);
   await serializeDraftWrite(scope, async () => {
@@ -104,7 +104,7 @@ function readValue<T>(raw: string | null, fallback: T): T {
   return raw ? JSON.parse(raw) as T : fallback;
 }
 
-export function useStageFiveCart({api, config, owner, online = true, branch, fulfillment, onOrder}: Options) {
+export function useCart({api, config, owner, online = true, branch, fulfillment, onOrder}: Options) {
   const branchId = branch?.id;
   const scopedBranch = branchId ? cartStorageKey(config, owner, branchId) : '';
   const pendingKey = checkoutStorageKey(config, owner);

@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import type {NativeSyntheticEvent, ViewProps} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
-import {BasketLoader} from './BasketLoader';
+import {BasketLoader} from '../BasketLoader';
 
 type Point = {latitude: number; longitude: number};
 type PickupMarker = Point & {id: string};
@@ -161,7 +161,7 @@ export function DeliveryMap({point, initialPoint, onSelect, color, compact, dark
           {mapStatus === 'ready' ? savedAddress && point ? (
             <View pointerEvents="none" style={[styles.homePosition, {backgroundColor: color + '2E'}]}>
               <View style={[styles.homePin, {backgroundColor: color}]}>
-                <Image source={require('./icons/storefront/address-home.png')} style={styles.homeIcon} />
+                <Image source={require('../icons/storefront/address-home.png')} style={styles.homeIcon} />
               </View>
             </View>
           ) : onSelect ? (

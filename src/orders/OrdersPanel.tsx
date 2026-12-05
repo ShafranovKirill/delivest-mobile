@@ -1,14 +1,14 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
-import {ApiError, type ApiRequest, type DiagnosticsConfig} from './diagnosticsApi';
+import {ApiError, type ApiRequest, type DiagnosticsConfig} from '../diagnosticsApi';
 import {
   activeOrders, cancelOrder, deleteMethod, guestOrderStatus, guestOrderTiming, guestPaymentStatus, orderAddressLines,
   orderHistory, orderPayment, paymentAction, paymentUrl, readOrder, savedMethods, subscribeToOrders, terminalOrder,
   type Order, type SavedMethod,
-} from './stageFiveOrders';
-import {money, type Branch} from './storefront';
-import {ActiveOrderCards} from './StorefrontNotices';
-import {BasketLoader} from './BasketLoader';
+} from './orders';
+import {money, type Branch} from '../storefront';
+import {ActiveOrderCards} from '../StorefrontNotices';
+import {BasketLoader} from '../BasketLoader';
 
 const fulfillmentLabels: Record<string, string> = {delivery: 'Доставка', pickup: 'Самовывоз', dine_in: 'В кафе'};
 
@@ -25,7 +25,7 @@ function when(value?: string | null, zone?: string | null) {
   }
 }
 
-export type StageFiveOrdersProps = {
+export type OrdersPanelProps = {
   api: ApiRequest;
   config: DiagnosticsConfig;
   branches: Branch[];
@@ -52,10 +52,10 @@ function Control({label, onPress, color, disabled}: {label: string; onPress: () 
   );
 }
 
-export function StageFiveOrders({
+export function OrdersPanel({
   api, config, branches, orderId, returnedOrderId, initialPaymentUrl, visible, mode, storefront,
   onOpenOrder, onShowHistory, onOrderRead, onRepeat, onSupport, color = config.primary, dark = false,
-}: StageFiveOrdersProps) {
+}: OrdersPanelProps) {
   const [active, setActive] = useState<Order[]>([]);
   const [history, setHistory] = useState<Order[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);

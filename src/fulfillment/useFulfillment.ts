@@ -1,14 +1,14 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import {device} from './diagnosticsApi';
-import type {ApiRequest} from './diagnosticsApi';
+import {device} from '../diagnosticsApi';
+import type {ApiRequest} from '../diagnosticsApi';
 import {
   addressAt, cartChanges, deliverySettings, encodeFulfillmentChoice, fulfillmentMethods, getQuote, getSavedAddresses,
   hasPoint, loadCart, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor,
 } from './fulfillment';
 import type {Address, DeliveryQuote, FulfillmentCart, FulfillmentChoice, Mode} from './fulfillment';
-import {branchNotice, orderTimes} from './orderTime';
-import type {Branch, StorefrontSnapshot} from './storefront';
+import {branchNotice, orderTimes} from '../orderTime';
+import type {Branch, StorefrontSnapshot} from '../storefront';
 
 type Options = {addressMap?: boolean | null; branchRevision?: string; addressSelectionKey?: string; writePrivate?: typeof device.write};
 type CustomerMode = Exclude<Mode, 'dine_in'>;

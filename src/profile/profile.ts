@@ -1,5 +1,5 @@
-import type {ApiRequest} from './diagnosticsApi';
-import type {Address} from './fulfillment';
+import type {ApiRequest} from '../diagnosticsApi';
+import type {Address} from '../fulfillment/fulfillment';
 
 type Envelope<T> = {data: T};
 

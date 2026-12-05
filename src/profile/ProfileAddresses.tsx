@@ -1,8 +1,8 @@
 import React, {useCallback, useRef, useState} from 'react';
 import {Alert, Modal, ScrollView, Text, TextInput, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import type {ApiRequest} from './diagnosticsApi';
-import {suggestionsFor, type Address} from './fulfillment';
+import type {ApiRequest} from '../diagnosticsApi';
+import {suggestionsFor, type Address} from '../fulfillment/fulfillment';
 import {addressTitle, deleteProfileAddress, getProfileAddresses, saveProfileAddress, type ProfileAddress} from './profile';
 import {ProfileLink, ProfileLoadState, ProfileScroll, useProfileResource, useProfileStyles, type AccountTheme} from './ProfileLayout';
 
