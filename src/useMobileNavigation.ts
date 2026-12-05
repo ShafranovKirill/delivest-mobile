@@ -22,6 +22,7 @@ export function useMobileNavigation({active, ready, sessionId, linkHost, storage
   const [bonusTargetVersion, setBonusTargetVersion] = useState(0);
   const targetVersion = useRef(0);
   const processingTarget = useRef<Target | null>(null);
+  const retryableTarget = useRef<Target | null>(null);
   const currentTarget = useRef<Target | null>(null);
   const currentSession = useRef<string | null>(null);
   const targetWrites = useRef(Promise.resolve());
@@ -46,6 +47,7 @@ export function useMobileNavigation({active, ready, sessionId, linkHost, storage
     currentTarget.current = null;
     queuedLink.current = null;
     processingTarget.current = null;
+    retryableTarget.current = null;
     targetVersion.current++;
     setTarget(null);
     setOrderTarget(null);
@@ -66,7 +68,10 @@ export function useMobileNavigation({active, ready, sessionId, linkHost, storage
   const acceptLink = useCallback(
     async (url: string | null | undefined) => {
       const next = url && targetFromLink(url, linkHost);
-      if (!next || JSON.stringify(currentTarget.current) === JSON.stringify(next)) return;
+      if (!next) return;
+      const current = currentTarget.current;
+      if (current && current !== retryableTarget.current && JSON.stringify(current) === JSON.stringify(next)) return;
+      retryableTarget.current = null;
       const version = ++targetVersion.current;
       currentTarget.current = next;
       await persistTarget(next);
@@ -140,6 +145,7 @@ export function useMobileNavigation({active, ready, sessionId, linkHost, storage
     if (!active || !sessionId || !target || processingTarget.current === target ||
       currentTarget.current !== target) return;
     processingTarget.current = target;
+    retryableTarget.current = null;
     const version = targetVersion.current;
     const isCurrent = () => version === targetVersion.current && currentSession.current === sessionId;
     async function follow(link: Target) {
@@ -164,7 +170,10 @@ export function useMobileNavigation({active, ready, sessionId, linkHost, storage
         }
       } catch (error) {
         if (!isCurrent()) return;
-        if (!(error instanceof ApiError) || ![403, 404, 410].includes(error.status)) return;
+        if (!(error instanceof ApiError) || ![403, 404, 410].includes(error.status)) {
+          retryableTarget.current = link;
+          return;
+        }
         showUnavailable();
       }
       if (isCurrent()) {

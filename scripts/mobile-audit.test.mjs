@@ -300,6 +300,36 @@ test('launch intent and URL event open a campaign once during restoration', asyn
   assert.equal(app.storage.has('target'), false);
 });
 
+test('a campaign link can be reopened after a network failure and deduplicates pending requests', async () => {
+  const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
+  const url = `https://demo.example/mobile/campaign/${campaign}`;
+  let calls = 0;
+  let finishRetry;
+  const app = await navigationFixture(url, async () => {
+    if (++calls === 1) throw new Error('offline');
+    return new Promise(resolve => { finishRetry = resolve; });
+  });
+  app.render();
+  await tick();
+  app.render();
+  await tick();
+  assert.equal(JSON.parse(app.storage.get('target')).id, campaign);
+
+  app.emit(url);
+  await tick();
+  app.render();
+  assert.equal(calls, 2);
+  app.emit(url);
+  await tick();
+  app.render();
+  assert.equal(calls, 2);
+
+  finishRetry({data: {type: 'show_bonus'}});
+  await tick();
+  assert.ok(app.render().bonusTargetVersion > 0);
+  assert.equal(app.storage.has('target'), false);
+});
+
 test('a late campaign response cannot change navigation after switching owners', async () => {
   const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
   const orderId = '09743451-10b7-4a0f-9f62-af675dcbadbf';
