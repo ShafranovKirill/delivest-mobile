@@ -17,7 +17,6 @@ import {
   device,
   diagnosticsApi,
   diagnosticStorage,
-  targetFromLink,
   type DiagnosticsConfig,
   type Session,
 } from './diagnosticsApi';
@@ -26,10 +25,9 @@ import {mobileSession, writeChallenge, type Challenge, type Confirmation} from '
 import {BasketLoader} from './BasketLoader';
 import {Storefront} from './Storefront';
 import {useMobilePush} from './useMobilePush';
-import {clearStageFiveDrafts} from './useStageFiveCart';
+import {useMobileNavigation} from './useMobileNavigation';
+import {clearPrivateDrafts} from './cart/useCart';
 
-type Target = NonNullable<ReturnType<typeof targetFromLink>>;
-type Destination = {title: string; promo?: string};
 type Capabilities = {android?: {app_id: string; contract_version: number; device_sessions: boolean; rustore_push: boolean}};
 
 function authError(error: unknown) {
@@ -68,12 +66,6 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
   const [challenge, setChallenge] = useState<Challenge | null>(null);
-  const [target, setTarget] = useState<Target | null>(null);
-  const [orderTarget, setOrderTarget] = useState<{id: string; version: number} | null>(null);
-  const [storefrontTarget, setStorefrontTarget] = useState<{link: Extract<Target, {type: 'product' | 'cart'}>; version: number} | null>(null);
-  const [promoTarget, setPromoTarget] = useState<{code: string} | null>(null);
-  const [destination, setDestination] = useState<Destination | null>(null);
-  const [bonusTargetVersion, setBonusTargetVersion] = useState(0);
   const [errorText, setErrorText] = useState('');
   const [retryAt, setRetryAt] = useState(0);
   const [now, setNow] = useState(Date.now);
@@ -81,58 +73,41 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
   const [active, setActive] = useState(AppState.currentState === 'active');
   const operating = useRef(false);
   const nextConfirmationCheck = useRef(0);
-  const targetVersion = useRef(0);
-  const processingTarget = useRef<Target | null>(null);
-  const currentTarget = useRef<Target | null>(null);
-  const currentSession = useRef<string | null>(null);
-  const targetWrites = useRef(Promise.resolve());
-  const initialLinkLoaded = useRef(false);
-  const queuedLink = useRef<string | null>(null);
-  const readyForLink = useRef(false);
-
-  const persistTarget = useCallback((value: Target | null) => {
-    const next = targetWrites.current.catch(() => undefined)
-      .then(() => device.write(storage.target, value && JSON.stringify(value)));
-    targetWrites.current = next;
-    return next;
-  }, [storage.target]);
+  const clearNavigation = useRef<() => Promise<void>>(async () => {});
 
   const clearPrivate = useCallback(
     async (clientId?: string) => {
-      currentSession.current = null;
-      currentTarget.current = null;
+      const navigationCleanup = clearNavigation.current();
       setSession(null);
       setOfflineOwner(null);
       setChallenge(null);
-      setTarget(null);
-      setOrderTarget(null);
-      setStorefrontTarget(null);
-      setPromoTarget(null);
-      setDestination(null);
-      setBonusTargetVersion(0);
       setPhone('');
       setCode('');
-      targetVersion.current++;
       const cleanup = [
         device.clearPushSession(),
         device.clearCookies(),
         writeChallenge(storage.challenge, null),
-        persistTarget(null),
+        navigationCleanup,
       ];
       if (clientId) {
-        cleanup.push(clearStageFiveDrafts(config, clientId));
+        cleanup.push(clearPrivateDrafts(config, clientId));
       }
       await Promise.all(cleanup);
     },
-    [config, persistTarget, storage],
+    [config, storage],
   );
   const auth = useMemo(() => mobileSession(api, storage.session, clearPrivate), [api, storage, clearPrivate]);
 
   const owner = session?.client.id ?? offlineOwner;
   const pushSessionId = session?.refresh_token.split('.')[0] ?? null;
-  currentSession.current = pushSessionId;
   const push = useMobilePush(auth.request, pushSessionId, pushEnabled);
-  const showUnavailable = useCallback(() => setDestination({title: 'Ссылка недоступна'}), []);
+  const navigation = useMobileNavigation({
+    active, ready, sessionId: pushSessionId, linkHost: config.linkHost,
+    storageKey: storage.target, request: auth.request,
+  });
+  const {bonusTargetVersion, orderTarget, storefrontTarget, promoTarget, destination, showUnavailable} = navigation;
+  clearNavigation.current = navigation.clear;
+
 
   const run = useCallback(async (action: () => Promise<void>, quiet = false) => {
     if (operating.current) {
@@ -263,107 +238,6 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
     return () => clearInterval(timer);
   }, [active, connect, owner, session]);
 
-  const acceptLink = useCallback(
-    async (url: string | null | undefined) => {
-      const next = url && targetFromLink(url, config.linkHost);
-      if (!next || JSON.stringify(currentTarget.current) === JSON.stringify(next)) return;
-      const version = ++targetVersion.current;
-      currentTarget.current = next;
-      await persistTarget(next);
-      if (version === targetVersion.current) {
-        setDestination(null);
-        setStorefrontTarget(null);
-        setPromoTarget(null);
-        setTarget(next);
-      }
-    },
-    [config.linkHost, persistTarget],
-  );
-
-  useEffect(() => {
-    const subscription = Linking.addEventListener('url', ({url}) => {
-      if (readyForLink.current) {
-        void acceptLink(url).catch(() => undefined);
-      } else {
-        queuedLink.current = url;
-      }
-    });
-    return () => subscription.remove();
-  }, [acceptLink]);
-
-  useEffect(() => {
-    readyForLink.current = ready;
-    if (!ready) {
-      return;
-    }
-    if (initialLinkLoaded.current) {
-      const queued = queuedLink.current;
-      queuedLink.current = null;
-      void acceptLink(queued).catch(() => undefined);
-      return;
-    }
-    initialLinkLoaded.current = true;
-    const version = targetVersion.current;
-    void Promise.all([Linking.getInitialURL(), device.read(storage.target)])
-      .then(async ([url, saved]) => {
-        if (version === targetVersion.current) {
-          if (saved) {
-            targetVersion.current++;
-            currentTarget.current = JSON.parse(saved);
-            setTarget(currentTarget.current);
-          }
-          const queued = queuedLink.current;
-          queuedLink.current = null;
-          await acceptLink(queued ?? url);
-        }
-      })
-      .catch(() => undefined);
-  }, [acceptLink, ready, storage]);
-
-  useEffect(() => {
-    if (!active || !pushSessionId || !target || processingTarget.current === target ||
-      currentTarget.current !== target) return;
-    processingTarget.current = target;
-    const version = targetVersion.current;
-    const isCurrent = () => version === targetVersion.current && currentSession.current === pushSessionId;
-    async function follow(link: Target) {
-      try {
-        if (link.type === 'campaign') {
-          const {data} = await auth.request<{data: {type: string; value: string} | null}>({
-            path: `/client/mobile/campaigns/${link.id}/open`,
-            method: 'POST',
-          });
-          if (!isCurrent()) return;
-          if (data?.type === 'show_bonus') {
-            setBonusTargetVersion(version || 1);
-          } else if (data?.type === 'apply_promo' && typeof data.value === 'string') {
-            setDestination({title: 'Предложение', promo: data.value});
-          } else {
-            showUnavailable();
-          }
-        } else if (link.type === 'order') {
-          setOrderTarget({id: link.id, version});
-        } else {
-          setStorefrontTarget({link, version});
-        }
-      } catch (error) {
-        if (!isCurrent()) return;
-        if (!(error instanceof ApiError) || ![403, 404, 410].includes(error.status)) return;
-        showUnavailable();
-      }
-      if (isCurrent()) {
-        await persistTarget(null);
-        if (!isCurrent()) return;
-        currentTarget.current = null;
-        setTarget(null);
-      }
-    }
-
-    void follow(target).catch(() => undefined).finally(() => {
-      if (processingTarget.current === target) processingTarget.current = null;
-    });
-  }, [active, auth, persistTarget, pushSessionId, showUnavailable, target]);
-
   const expiresAt = challenge?.expiresAt ?? 0;
   useEffect(() => {
     if (!expiresAt && retryAt <= Date.now()) {
@@ -450,7 +324,6 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
 
   function changePhone() {
     void run(async () => {
-      queuedLink.current = null;
       await clearPrivate();
       setErrorText('');
     });
@@ -627,7 +500,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
         visible={!!destination}
         transparent
         animationType="slide"
-        onRequestClose={() => setDestination(null)}
+        onRequestClose={navigation.dismissDestination}
       >
         <SafeAreaView style={{flex: 1, justifyContent: 'flex-end', backgroundColor: '#0007'}}>
           <View style={[styles.sheet, {backgroundColor: '#FFF'}]}>
@@ -638,10 +511,7 @@ export function MobileApp({config}: {config: DiagnosticsConfig}) {
             <PrimaryButton
               label={destination?.promo ? 'Открыть корзину' : 'Закрыть'}
               color={config.primary}
-              onPress={() => {
-                if (destination?.promo) setPromoTarget({code: destination.promo});
-                setDestination(null);
-              }}
+              onPress={navigation.openDestination}
             />
           </View>
         </SafeAreaView>

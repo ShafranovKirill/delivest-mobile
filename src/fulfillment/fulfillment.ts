@@ -1,5 +1,5 @@
-import type {ApiRequest} from './diagnosticsApi';
-import type {Branch} from './storefront';
+import type {ApiRequest} from '../diagnosticsApi';
+import type {Branch} from '../storefront';
 
 export type Mode = 'delivery' | 'pickup' | 'dine_in';
 export type Address = {

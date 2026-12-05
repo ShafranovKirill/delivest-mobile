@@ -1,70 +1,53 @@
-import {BasketLoader} from './BasketLoader';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AccessibilityInfo,
-  Animated,
-  AppState,
   BackHandler,
-  Easing,
-  FlatList,
   Image,
-  type FlatListProps,
   Modal,
   Pressable,
   requireNativeComponent,
   ScrollView,
-  type ScrollViewInstance,
   StatusBar,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
   type ViewProps,
 } from 'react-native';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
-import {ApiError, device, type DiagnosticsConfig, type ApiRequest} from './diagnosticsApi';
-import {FulfillmentPanel} from './FulfillmentPanel';
-import {CheckIcon} from './CheckIcon';
-import {useFulfillment} from './useFulfillment';
+import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
+import {BranchPicker} from './menu/BranchPicker';
+import {MenuScreen} from './menu/MenuScreen';
+import {Photo} from './menu/Photo';
+import {darkStyles, lightStyles} from './menu/styles';
+import {useCatalog} from './menu/useCatalog';
+import {FulfillmentPanel} from './fulfillment/FulfillmentPanel';
+import {useFulfillment} from './fulfillment/useFulfillment';
 import type {MobileTarget} from './mobileLinks';
 import type {useMobilePush} from './useMobilePush';
-import {StageFiveCartPanel} from './StageFiveCartPanel';
-import {cartStorageScope, draftTotals, type DraftLine} from './stageFiveCart';
+import {CartPanel} from './cart/CartPanel';
+import {cartStorageScope, draftTotals, type DraftLine} from './cart/cart';
 import {StoryViewer} from './StoryViewer';
-import {ProfileHome, ProfileLoyalty, ProfileSectionPanel, type ProfileSection} from './ProfilePanel';
-import {StageFiveOrders} from './StageFiveOrders';
+import {ProfileHome, ProfileLoyalty, ProfileSectionPanel, type ProfileSection} from './profile/ProfilePanel';
+import {OrdersPanel} from './orders/OrdersPanel';
 import {ClosedNotice, FulfillmentNotice} from './StorefrontNotices';
-import type {Order} from './stageFiveOrders';
-import {privateStorageWriter, useStageFiveCart} from './useStageFiveCart';
+import type {Order} from './orders/orders';
+import {privateStorageWriter, useCart} from './cart/useCart';
 import {
   adjustModifier,
-  Branch,
-  Category,
   configuredPrice,
-  fetchStorefront,
   initialSelection,
-  initialStorefrontBranch,
-  mediaUrl,
   money,
-  Product,
-  readStorefrontCache,
-  Selection,
+  type Product,
+  type Selection,
   selectionCount,
   selectionValid,
-  StorefrontSnapshot,
   toggleModifier,
 } from './storefront';
 
-type MenuRow = {key: string; category?: Category; heading?: boolean; products?: Product[]};
-
-const storefrontInset = 16;
 const storefrontIcons = {
   brand: require('./icons/delivest.png'),
   profile: require('./icons/profile.png'),
-  bonusStar: require('./icons/storefront/bonus_star.png'),
-  bonusShade: require('./icons/storefront/bonus-shade.png'),
 };
-const AnimatedSafeAreaView = Animated.createAnimatedComponent(SafeAreaView);
 const ProductSheet = requireNativeComponent<ViewProps & {onProductSheetDismiss: () => void}>('DelivestProductSheet');
 type Tab = 'menu' | 'basket' | 'bonus' | 'profile';
 type OrderMode = 'active' | 'history' | 'methods';
@@ -83,53 +66,7 @@ type Props = {
   push: ReturnType<typeof useMobilePush>;
 };
 
-function Photo({
-  url,
-  apiUrl,
-  style,
-  styles,
-  contain = false,
-}: {
-  url?: string | null;
-  apiUrl: string;
-  style: object;
-  styles: StorefrontStyles;
-  contain?: boolean;
-}) {
-  const [failed, setFailed] = useState(false);
-  const source = mediaUrl(url, apiUrl);
-  useEffect(() => setFailed(false), [source]);
-  return (
-    <View style={[styles.photoFallback, style]}>
-      {source && !failed ? (
-        <Image
-          source={{uri: source}}
-          style={styles.fullImage}
-          resizeMode={contain ? 'contain' : 'cover'}
-          onError={() => setFailed(true)}
-        />
-      ) : contain ? (
-        <Text style={styles.muted}>Фото недоступно</Text>
-      ) : null}
-    </View>
-  );
-}
-
-function StoryArtwork({url, apiUrl, title, styles}: {url?: string | null; apiUrl: string; title?: string | null; styles: StorefrontStyles}) {
-  const [failed, setFailed] = useState(false);
-  const source = mediaUrl(url, apiUrl);
-  useEffect(() => setFailed(false), [source]);
-  if (!source || failed) return <Text style={styles.storyFallback}>{title}</Text>;
-  return (
-    <>
-      <Image source={{uri: source}} style={styles.storyBackdrop} blurRadius={16} resizeMode="cover" />
-      <Image source={{uri: source}} style={styles.storyForeground} resizeMode="contain" onError={() => setFailed(true)} />
-    </>
-  );
-}
-
 export function Storefront({config, api, owner, online, onReconnect, onLogout, bonusTargetVersion, orderTarget, storefrontTarget, promoTarget, onTargetUnavailable, push}: Props) {
-  const {height: windowHeight} = useWindowDimensions();
   const {bottom: bottomInset} = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('menu');
   const [profileSection, setProfileSection] = useState<ProfileSection | null>(null);
@@ -149,31 +86,11 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     }
   }, [bonusTargetVersion]);
   const writePrivate = useMemo(() => privateStorageWriter(config, owner), [config, owner]);
-  const branchStorageKey = cartStorageScope(config, owner) + '/last-branch';
-  const catalogScope = `${config.apiUrl}/${config.registryAppId}/catalog/`;
-  const [cachedAt, setCachedAt] = useState<number | null>(null);
-  const catalogRequest = useRef<AbortController | null>(null);
-  const initialSnapshot = useRef<StorefrontSnapshot | null>(null);
-  const [branchId, setBranchId] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<StorefrontSnapshot | null>(null);
-  const [knownBranches, setKnownBranches] = useState<Branch[]>([]);
-  const [theme, setTheme] = useState({
-    name: config.displayName || 'Delivest',
-    color: config.primary,
-    dark: false,
-    logo: null as string | null,
+  const {branch, branchId, selectBranch, snapshot, knownBranches, cachedAt, loading, error, theme, retry} = useCatalog({
+    api, config, online, onReconnect, branchStorageKey: cartStorageScope(config, owner) + '/last-branch', writePrivate,
   });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [categoryId, setCategoryId] = useState<string | null>(null);
-  const menuScroll = useRef<FlatList<MenuRow>>(null);
-  const categoryScroll = useRef<ScrollViewInstance>(null);
-  const chipOffsets = useRef<Record<string, number>>({});
-  const categoryBarHeight = useRef(72);
-  const categoryJump = useRef<{index: number; attempts: number} | null>(null);
-  const jumpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [branchOpen, setBranchOpen] = useState(false);
-  const branchSheetOffset = useRef(new Animated.Value(0)).current;
+  const closeBranchPicker = useCallback(() => setBranchOpen(false), []);
   const [productId, setProductId] = useState<string | null>(null);
   const [editingLine, setEditingLine] = useState<DraftLine | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
@@ -192,12 +109,6 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
   const [selection, setSelection] = useState<Selection>({});
   const [addingProduct, setAddingProduct] = useState(false);
   const adding = useRef(false);
-  const generation = useRef(0);
-  const activeBranch = useRef<string | null>(branchId);
-  const snapshotRef = useRef<StorefrontSnapshot | null>(null);
-  snapshotRef.current = snapshot;
-  activeBranch.current = branchId;
-
   useEffect(() => {
     if (!orderTarget) return;
     setProductId(null);
@@ -233,167 +144,6 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     setTab('bonus');
   }
 
-  const saveSnapshot = useCallback((response: StorefrontSnapshot) => {
-    const id = response.selected_branch?.id;
-    if (!id || !response.revisions?.menu || !Array.isArray(response.menu)) return;
-    void device.write(catalogScope + id, JSON.stringify({
-      version: 1, registration: config.registryAppId, savedAt: Date.now(), snapshot: response,
-    })).catch(() => undefined);
-  }, [catalogScope, config.registryAppId]);
-
-  const refresh = useCallback(async (id: string, previous = snapshotRef.current) => {
-    if (!online) {
-      onReconnect();
-      return;
-    }
-    const requestGeneration = ++generation.current;
-    catalogRequest.current?.abort();
-    const request = new AbortController();
-    catalogRequest.current = request;
-    setLoading(true);
-    try {
-      const response = await fetchStorefront(options => api({...options, signal: request.signal}), id, previous);
-      if (requestGeneration !== generation.current || id !== activeBranch.current) return;
-      if (response.selected_branch?.id !== id) throw new Error('Филиал не найден');
-      setKnownBranches(response.branches);
-      setSnapshot(response);
-      setCachedAt(null);
-      setError('');
-      saveSnapshot(response);
-      setCategoryId(current => response.menu?.some(section => section.id === current && section.is_active !== false)
-        ? current : response.menu?.find(section => section.is_active !== false)?.id ?? null);
-    } catch (reason) {
-      if (requestGeneration !== generation.current || id !== activeBranch.current) return;
-      if (reason instanceof ApiError && reason.status === 404) {
-        try {
-          const response = await api<StorefrontSnapshot>({path: '/client/storefront/v1/bootstrap', signal: request.signal});
-          if (requestGeneration !== generation.current) return;
-          const first = initialStorefrontBranch(response.branches, null);
-          setKnownBranches(response.branches);
-          if (first && first.id !== id) {
-            setSnapshot(null);
-            setCachedAt(null);
-            setBranchId(first.id);
-            return;
-          }
-        } catch {
-          if (requestGeneration !== generation.current) return;
-        }
-        setError('Этот филиал недоступен. Выберите другой или повторите.');
-      } else {
-        setError('Не удалось связаться с сервером. Повторите загрузку меню.');
-      }
-    } finally {
-      if (catalogRequest.current === request) catalogRequest.current = null;
-      if (requestGeneration === generation.current && id === activeBranch.current) setLoading(false);
-    }
-  }, [api, onReconnect, online, saveSnapshot]);
-
-  useEffect(() => {
-    if (!branchId) return;
-    const requestGeneration = ++generation.current;
-    const seed = initialSnapshot.current;
-    initialSnapshot.current = null;
-    if (online && seed?.selected_branch?.id === branchId) {
-      setLoading(false);
-    } else {
-      void (async () => {
-        let previous = snapshotRef.current?.selected_branch?.id === branchId ? snapshotRef.current : null;
-        if (!previous) {
-          try {
-            const cached = readStorefrontCache(await device.read(catalogScope + branchId), config.registryAppId, branchId);
-            if (requestGeneration !== generation.current) return;
-            if (cached) {
-              previous = cached.snapshot;
-              setSnapshot(previous);
-              setKnownBranches(previous.branches);
-              setCachedAt(cached.savedAt);
-            }
-          } catch {
-            if (requestGeneration !== generation.current) return;
-            setError('Сохранённое меню повреждено.');
-          }
-        }
-        if (requestGeneration !== generation.current) return;
-        if (online) void refresh(branchId, previous);
-        else setLoading(false);
-      })();
-    }
-    return () => { generation.current++; catalogRequest.current?.abort(); };
-  }, [branchId, catalogScope, config.registryAppId, online, refresh]);
-
-  const initialize = useCallback(async () => {
-    if (activeBranch.current) return;
-    const requestGeneration = ++generation.current;
-    setLoading(true);
-    setError('');
-    try {
-      const savedBranch = await device.read(branchStorageKey).catch(() => null);
-      if (requestGeneration !== generation.current) return;
-      if (savedBranch) {
-        setBranchId(savedBranch);
-        return;
-      }
-      if (!online) {
-        setLoading(false);
-        setError('Сохранённого меню нет. Подключитесь к сети.');
-        return;
-      }
-      const response = await api<StorefrontSnapshot>({path: '/client/storefront/v1/bootstrap'});
-      if (requestGeneration !== generation.current) return;
-      setKnownBranches(response.branches ?? []);
-      const first = initialStorefrontBranch(response.branches ?? [], null);
-      if (!first) throw new Error('Нет доступных филиалов');
-      if (response.selected_branch?.id === first.id && Array.isArray(response.menu)) {
-        initialSnapshot.current = response;
-        setSnapshot(response);
-        saveSnapshot(response);
-      }
-      setBranchId(first.id);
-    } catch (reason) {
-      if (requestGeneration === generation.current) {
-        setError(reason instanceof Error ? reason.message : 'Не удалось загрузить филиалы');
-        setLoading(false);
-      }
-    }
-  }, [api, branchStorageKey, online, saveSnapshot]);
-
-  useEffect(() => {
-    void initialize();
-    return () => { generation.current++; };
-  }, [initialize]);
-
-  useEffect(() => {
-    if (!branchId) return;
-    void writePrivate(branchStorageKey, branchId).catch(() => undefined);
-  }, [branchId, branchStorageKey, writePrivate]);
-
-  useEffect(() => {
-    const listener = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && activeBranch.current) void refresh(activeBranch.current);
-    });
-    return () => listener.remove();
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!online || !error || !branchId) return;
-    const timer = setInterval(() => {
-      if (AppState.currentState === 'active') void refresh(branchId);
-    }, 30_000);
-    return () => clearInterval(timer);
-  }, [branchId, error, online, refresh]);
-
-  useEffect(() => {
-    if (!online || !snapshot?.valid_until) return;
-    const expiry = Date.parse(snapshot.valid_until);
-    if (!Number.isFinite(expiry)) return;
-    const delay = Math.max(1000, expiry - Date.now());
-    const timer = setTimeout(() => {
-      if (activeBranch.current) void refresh(activeBranch.current);
-    }, delay);
-    return () => clearTimeout(timer);
-  }, [online, snapshot?.valid_until, refresh]);
-
   const goBack = useCallback(() => {
     if (productId) {
       closeProduct();
@@ -427,67 +177,13 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
     [snapshot?.menu],
   );
-  const activeCategoryId = categoryId ?? categories[0]?.id;
-  const activateCategory = useCallback((id: string) => {
-    if (activeCategoryId === id) return;
-    setCategoryId(id);
-    const offset = chipOffsets.current[id];
-    if (offset !== undefined) categoryScroll.current?.scrollTo({
-      x: id === categories[0]?.id ? 0 : Math.max(0, offset - storefrontInset),
-      animated: true,
-    });
-  }, [activeCategoryId, categories]);
-  const menuRows = useMemo(() => {
-    const rows: MenuRow[] = [{key: 'category-bar'}];
-    for (const category of categories) {
-      rows.push({key: `category/${category.id}`, category, heading: true});
-      const items = category.products.filter(product => product.is_active !== false);
-      for (let index = 0; index < items.length; index += 2) {
-        rows.push({key: `${category.id}/${items[index].id}`, category, products: items.slice(index, index + 2)});
-      }
-      if (!items.length) rows.push({key: `empty/${category.id}`, category, products: []});
-    }
-    return rows;
-  }, [categories]);
-  const categoryChanged = useRef(activateCategory);
-  categoryChanged.current = activateCategory;
-  const onVisibleRows = useRef<NonNullable<FlatListProps<MenuRow>['onViewableItemsChanged']>>(({viewableItems}) => {
-    const row = viewableItems.find(entry => entry.item.category);
-    const jump = categoryJump.current;
-    if (jump && !viewableItems.some(entry => entry.index === jump.index)) return;
-    if (jump) {
-      categoryJump.current = null;
-      return;
-    }
-    if (row?.item.category) categoryChanged.current(row.item.category.id);
-  }).current;
-  const scrollToCategory = useCallback((id: string) => {
-    const index = menuRows.findIndex(row => row.heading && row.category?.id === id);
-    if (index < 0 || !menuScroll.current) return;
-    if (jumpTimer.current) clearTimeout(jumpTimer.current);
-    categoryJump.current = {index, attempts: 0};
-    activateCategory(id);
-    menuScroll.current.scrollToIndex({index, viewOffset: categoryBarHeight.current, animated: true});
-  }, [activateCategory, menuRows]);
-  useEffect(() => {
-    categoryJump.current = null;
-    chipOffsets.current = {};
-    return () => { if (jumpTimer.current) clearTimeout(jumpTimer.current); };
-  }, [branchId, tab]);
   const products = useMemo(() => categories.flatMap(item => item.products), [categories]);
   const product = products.find(item => item.id === productId) ?? null;
-  const branch = snapshot?.selected_branch ?? knownBranches.find((item) => item.id === branchId);
   const chooseBranchId = useCallback((id: string) => {
-    if (id === activeBranch.current) return;
-    generation.current += 1;
-    catalogRequest.current?.abort();
-    activeBranch.current = id;
-    setSnapshot(null);
-    setProductId(null);
+    if (!selectBranch(id)) return;
+    closeProduct();
     setStoryIndex(null);
-    setCategoryId(null);
-    setBranchId(id);
-  }, []);
+  }, [closeProduct, selectBranch]);
   useEffect(() => {
     if (!promoTarget) return;
     setProductId(null);
@@ -554,7 +250,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     setTab('profile');
   }, []);
   const cartOnline = online && (!error || !snapshot);
-  const basket = useStageFiveCart({api, config, owner, online: cartOnline, branch, fulfillment, onOrder});
+  const basket = useCart({api, config, owner, online: cartOnline, branch, fulfillment, onOrder});
   useEffect(() => {
     if (cartOnline && basket.ready) void basket.refresh();
   // Refresh pending local edits when the connection or selected branch changes.
@@ -583,46 +279,6 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
   }, [onOrder, orderId, pendingReceipt]);
   const color = theme.color;
   const styles = theme.dark ? darkStyles : lightStyles;
-  const brand = snapshot?.franchise;
-
-  useEffect(() => {
-    let current = true;
-    const key = catalogScope + 'theme';
-    void (async () => {
-      try {
-        const raw = await device.read(key);
-        if (!current) return;
-        const saved = raw ? JSON.parse(raw) : null;
-        if (saved && typeof saved.name === 'string' && typeof saved.dark === 'boolean' &&
-            /^#[0-9a-f]{6}$/i.test(saved.color) && (saved.logo === null || typeof saved.logo === 'string')) {
-          const available = !saved.logo || (await Image.queryCache([saved.logo]))[saved.logo];
-          if (current && available) setTheme(saved);
-        }
-      } catch {
-        // The build profile provides the fallback theme.
-      }
-      if (!current || !brand || !online || cachedAt) return;
-      const dark = brand.default_theme === 'dark';
-      const candidate = (dark && brand.dark_primary_color) || brand.primary_color;
-      const requestedLogo = (dark && brand.logo_dark_url) || brand.logo_url;
-      const logo = mediaUrl(requestedLogo, config.apiUrl) ?? null;
-      if (requestedLogo && !logo) return;
-      const next = {
-        name: brand.name || config.displayName || 'Delivest',
-        color: candidate && /^#[0-9a-f]{6}$/i.test(candidate) ? candidate : config.primary,
-        dark, logo,
-      };
-      try {
-        if (logo && !await Image.prefetch(logo)) return;
-      } catch {
-        return;
-      }
-      if (!current) return;
-      setTheme(next);
-      void device.write(key, JSON.stringify(next)).catch(() => undefined);
-    })();
-    return () => { current = false; };
-  }, [brand, cachedAt, catalogScope, config.apiUrl, config.primary, config.displayName, online]);
   const valid = product ? selectionValid(product, selection) : false;
   const productActionDisabled = addingProduct || (editingLine && basket.busy) || (!basket.pending && (!valid || !basket.ready));
   const stories = useMemo(() => (snapshot?.stories ?? []).filter(item => item.is_active !== false)
@@ -727,20 +383,6 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     }
   }
 
-  function openBranchPicker() {
-    branchSheetOffset.setValue(windowHeight);
-    setBranchOpen(true);
-  }
-
-  function animateBranchPicker(open: boolean) {
-    Animated.timing(branchSheetOffset, {
-      toValue: open ? 0 : windowHeight,
-      duration: open ? 260 : 200,
-      easing: open ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic),
-      useNativeDriver: true,
-    }).start(({finished}) => {if (finished && !open) setBranchOpen(false);});
-  }
-
   const branchName = branch?.name ?? 'Выберите филиал';
   const profileScreen = tab === 'profile' || tab === 'bonus';
   const profileHomeOpen = tab === 'profile' && !profileSection && !orderMode;
@@ -785,7 +427,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
               accessibilityRole="button"
               accessibilityLabel={`Выбрать филиал. ${branchName}`}
               accessibilityState={{expanded: branchOpen}}
-              onPress={openBranchPicker}
+              onPress={() => setBranchOpen(true)}
               style={styles.branchButton}
             >
               <Text numberOfLines={1} style={[styles.branchName, {color}]}>{branchName}</Text>
@@ -815,150 +457,21 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
         </View>
       </SafeAreaView>
       {tab === 'menu' ? (
-        <>
-          {loading && !snapshot ? (
-            <View style={styles.center}>
-              <BasketLoader label="Загружаем меню…" color={color} dark={theme.dark} />
-            </View>
-          ) : null}
-          {(error || (!online && !loading)) && !snapshot ? (
-            <View style={styles.center}>
-              <Text style={styles.emptyTitle}>Меню пока недоступно</Text>
-              <Text style={styles.muted}>{error || 'Сохранённого меню нет. Подключитесь к сети.'}</Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  if (!online) onReconnect();
-                  else if (branchId) void refresh(branchId);
-                  else void initialize();
-                }}
-                style={[styles.retry, {backgroundColor: color}]}
-              >
-                <Text style={styles.retryText}>Повторить</Text>
-              </Pressable>
-            </View>
-          ) : null}
-          {snapshot ? (
-            <FlatList
-              key={branchId}
-              ref={menuScroll}
-              data={menuRows}
-              keyExtractor={row => row.key}
-              stickyHeaderIndices={[1]}
-              showsVerticalScrollIndicator={false}
-              initialNumToRender={8}
-              windowSize={7}
-              onViewableItemsChanged={onVisibleRows}
-              onScrollBeginDrag={() => { categoryJump.current = null; }}
-              onScrollToIndexFailed={({index, averageItemLength}) => {
-                const jump = categoryJump.current;
-                if (!jump || jump.index !== index) return;
-                menuScroll.current?.scrollToOffset({offset: Math.max(0, averageItemLength * index - categoryBarHeight.current), animated: false});
-                if (jump.attempts++ >= 5) { categoryJump.current = null; return; }
-                jumpTimer.current = setTimeout(() => {
-                  if (categoryJump.current === jump)
-                    menuScroll.current?.scrollToIndex({index, viewOffset: categoryBarHeight.current, animated: true});
-                }, 100);
-              }}
-              ListHeaderComponent={(
-              <View style={styles.storefrontTop}>
-                {loading && online && !cachedAt ? <BasketLoader label="Обновляем меню…" compact color={color} dark={theme.dark} /> : null}
-                {!online || error || cachedAt ? <Pressable accessibilityRole="button"
-                  onPress={() => !online ? onReconnect() : branchId && void refresh(branchId)} style={styles.inlineError}>
-                  <Text style={[styles.inlineErrorText, {color}]}>
-                    {cachedAt ? `Меню от ${new Date(cachedAt).toLocaleString('ru-RU')}. ` : ''}
-                    {error || (!online ? 'Нет связи с сервером. Повторить' : 'Проверяем актуальность меню…')}
-                  </Text>
-                </Pressable> : null}
-                {fulfillment.branchNotice ? <ClosedNotice notice={fulfillment.branchNotice} theme={theme} /> : null}
-                {stories.length > 0 ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    snapToInterval={156}
-                    decelerationRate="fast"
-                    style={styles.storyStrip}
-                    contentContainerStyle={styles.stories}
-                  >
-                    {stories.map((story, index) => (
-                        <Pressable
-                          key={story.id}
-                          style={styles.story}
-                          accessibilityRole="button"
-                          accessibilityLabel={story.text ?? 'История'}
-                          onPress={() => setStoryIndex(index)}
-                        >
-                          <StoryArtwork url={story.photo_url} apiUrl={config.apiUrl} title={story.text} styles={styles} />
-                        </Pressable>
-                      ))}
-                  </ScrollView>
-                ) : null}
-                {savedChoice && branch ? (
-                  <FulfillmentNotice choice={savedChoice} branch={branch} theme={theme} onPress={() => openFulfillment()} />
-                ) : null}
-                {online ? <StageFiveOrders api={api} config={config} branches={knownBranches} orderId={null} visible storefront
-                  mode="active" onOpenOrder={onOrder} color={color} dark={theme.dark} /> : null}
-              </View>
-              )}
-              renderItem={({item}) => !item.category ? (
-              <View style={styles.categoryBarShell} onLayout={event => {categoryBarHeight.current = event.nativeEvent.layout.height;}}>
-                <View style={styles.categoryBar}>
-                  <ScrollView ref={categoryScroll} horizontal showsHorizontalScrollIndicator={false}
-                    style={styles.categoryViewport} contentContainerStyle={styles.categories}>
-                    <Pressable accessibilityRole="button" accessibilityLabel="Бонусы" onPress={showLoyalty}
-                      style={[styles.chip, styles.bonusChip, {
-                        borderColor: color + '29',
-                        boxShadow: `0px 3px 10px ${color}26, inset 0px 1px 0px #FFFFFFD9, inset 0px -1px 2px ${color}16`,
-                      }]}>
-                      <View pointerEvents="none" style={styles.bonusShadeFrame}>
-                        <Image source={storefrontIcons.bonusShade} resizeMode="stretch"
-                          style={[styles.bonusShade, {tintColor: color}]} />
-                      </View>
-                      <Image source={storefrontIcons.bonusStar} style={[styles.bonusStar, {tintColor: color}]} />
-                      <Text style={[styles.chipText, styles.bonusLabel, {color}]}>Бонусы</Text>
-                    </Pressable>
-                    {categories.map((category) => (
-                      <Pressable
-                        key={category.id}
-                        accessibilityRole="button"
-                        accessibilityState={{selected: activeCategoryId === category.id}}
-                        onLayout={event => {chipOffsets.current[category.id] = event.nativeEvent.layout.x;}}
-                        onPress={() => scrollToCategory(category.id)}
-                        style={[styles.chip, activeCategoryId === category.id && {backgroundColor: color}]}
-                      >
-                        <Text style={[styles.chipText, activeCategoryId === category.id && styles.activeChipText]}>
-                          {category.name}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
-                </View>
-              </View>
-              ) : item.heading ? (
-                <View style={styles.categoryBlock}>
-                  <Text accessibilityRole="header" style={styles.categoryTitle}>{item.category.name}</Text>
-                </View>
-              ) : (
-                <ProductRow products={item.products ?? []} apiUrl={config.apiUrl} color={color} styles={styles}
-                  onOpen={openProduct} onQuickAdd={quickAdd} onQuantity={changeCardQuantity}
-                  quantities={quantities} busy={addingProduct || basket.busy || !basket.ready || !!basket.pending} />
-              )}
-              ListFooterComponent={(
-                <View style={styles.footerContent}>
-              {!categories.length ? (
-                <View style={styles.empty}>
-                  <Text style={styles.emptyTitle}>В этом филиале пока нет блюд</Text>
-                  <Text style={styles.muted}>Загляните позже или выберите другой филиал.</Text>
-                </View>
-              ) : null}
-              {!!basket.error && <Text style={styles.cartError}>{basket.error}</Text>}
-                </View>
-              )}
-            />
-          ) : null}
-        </>
+        <MenuScreen apiUrl={config.apiUrl} branchId={branchId} categories={categories}
+          hasSnapshot={!!snapshot} cachedAt={cachedAt} loading={loading} error={error} online={online}
+          retry={retry} stories={stories} onStory={setStoryIndex} onLoyalty={showLoyalty}
+          onOpenProduct={openProduct} onQuickAdd={quickAdd} onQuantity={changeCardQuantity}
+          quantities={quantities} cartBusy={addingProduct || basket.busy || !basket.ready || !!basket.pending}
+          cartError={basket.error} color={color} dark={theme.dark} styles={styles}
+          branchNotice={fulfillment.branchNotice ? <ClosedNotice notice={fulfillment.branchNotice} theme={theme} /> : null}
+          fulfillmentNotice={savedChoice && branch
+            ? <FulfillmentNotice choice={savedChoice} branch={branch} theme={theme} onPress={() => openFulfillment()} />
+            : null}
+          activeOrders={online ? <OrdersPanel api={api} config={config} branches={knownBranches} orderId={null} visible storefront
+            mode="active" onOpenOrder={onOrder} color={color} dark={theme.dark} /> : null}
+        />
       ) : tab === 'basket' ? (
-        <StageFiveCartPanel api={api} promoTarget={promoTarget} basket={basket} branch={branch} fulfillment={fulfillment} color={color}
+        <CartPanel api={api} promoTarget={promoTarget} basket={basket} branch={branch} fulfillment={fulfillment} color={color}
           dark={theme.dark} apiUrl={config.apiUrl} onContinueShopping={showMenu}
           categories={categories} onOpenRecommendation={openProduct} onAddRecommendation={quickAdd}
           onChooseFulfillment={openFulfillment} onOrderInteraction={promptForFulfillment}
@@ -973,7 +486,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
                 onNavigate={setProfileSection} onLogout={onLogout}
                 supportPhone={orderMode ? orderSupportPhone : branch?.branch_info?.phone_number} />
             ) : tab === 'profile' && orderMode ? (
-              <StageFiveOrders api={api} config={config} branches={knownBranches} orderId={orderId}
+              <OrdersPanel api={api} config={config} branches={knownBranches} orderId={orderId}
                 visible mode={orderMode} onOpenOrder={setOrderId}
                 returnedOrderId={returnedOrderId} initialPaymentUrl={initialPayment?.id === orderId ? initialPayment.url : null}
                 onOrderRead={(id) => void basket.acknowledgeReceipt(id)}
@@ -1018,29 +531,8 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
           </Pressable>
         ))}
       </View>
-      <Modal visible={branchOpen} transparent animationType="none"
-        onShow={() => animateBranchPicker(true)} onRequestClose={() => animateBranchPicker(false)}>
-        <View style={styles.modalScrim}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => animateBranchPicker(false)} accessibilityLabel="Закрыть список филиалов" />
-          <AnimatedSafeAreaView style={[styles.branchSheet, {transform: [{translateY: branchSheetOffset}]}]} edges={['bottom']}>
-            <View style={styles.grab} />
-            <Text accessibilityRole="header" style={styles.sheetTitle}>Выберите филиал</Text>
-            <ScrollView>
-              {knownBranches.filter(item => item.is_active !== false).map(item => (
-                <Pressable key={item.id} accessibilityRole="button"
-                  accessibilityState={{selected: item.id === branchId}}
-                  accessibilityLabel={`${item.name}${item.branch_info?.address ? `, ${item.branch_info.address}` : ''}`}
-                  onPress={() => {chooseBranchId(item.id); animateBranchPicker(false);}}
-                  style={styles.branchRow}>
-                  <View><Text style={styles.branchRowName}>{item.name}</Text>
-                    {!!item.branch_info?.address && <Text style={styles.muted}>{item.branch_info.address}</Text>}</View>
-                  {item.id === branchId && <CheckIcon color={color} />}
-                </Pressable>
-              ))}
-            </ScrollView>
-          </AnimatedSafeAreaView>
-        </View>
-      </Modal>
+      <BranchPicker open={branchOpen} branchId={branchId} branches={knownBranches}
+        color={color} styles={styles} onSelect={chooseBranchId} onClose={closeBranchPicker} />
       {fulfillmentOpen ? (
         <FulfillmentPanel
           branch={branch}
@@ -1206,242 +698,4 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
       </Modal>
     </SafeAreaView>
   );
-}
-
-function ProductRow({
-  products,
-  apiUrl,
-  color,
-  styles,
-  onOpen,
-  onQuickAdd,
-  onQuantity,
-  quantities,
-  busy,
-}: {
-  products: Product[];
-  apiUrl: string;
-  color: string;
-  styles: StorefrontStyles;
-  onOpen: (item: Product) => void;
-  onQuickAdd: (item: Product) => void;
-  onQuantity: (item: Product, direction: -1 | 1) => void;
-  quantities: ReadonlyMap<string, number>;
-  busy: boolean;
-}) {
-  return (
-    <View style={styles.productRow}>
-      {!products.length && <Text style={styles.muted}>В этой категории пока нет блюд.</Text>}
-      <View style={styles.grid}>
-        {products.map((product) => {
-          const stopped = !!product.stopped;
-          const quantity = quantities.get(product.id) ?? 0;
-          const image =
-            product.photo_variants?.find((variant) => variant.width >= 384)?.url ?? product.photo_url;
-          return (
-            <View
-              key={product.id}
-              style={[styles.card, stopped && styles.disabled]}
-            >
-              <Pressable accessibilityRole="button" accessibilityLabel={`Открыть ${product.name}`}
-                accessibilityState={{disabled: stopped}} disabled={stopped} onPress={() => onOpen(product)} style={styles.cardOpen}>
-                <Photo url={image} apiUrl={apiUrl} style={styles.cardPhoto} styles={styles} />
-                <Text style={styles.cardTitle} numberOfLines={2}>{product.name}</Text>
-              </Pressable>
-              {quantity && !stopped ? <View style={[styles.cardControls, {backgroundColor: color}]}>
-                <Pressable accessibilityRole="button" accessibilityLabel={`Убрать ${product.name}`}
-                  disabled={busy} onPress={() => onQuantity(product, -1)} style={styles.cardControl}>
-                  <Text style={styles.cardControlText}>−</Text>
-                </Pressable>
-                <Text style={styles.cardControlText}>{quantity}</Text>
-                <Pressable accessibilityRole="button" accessibilityLabel={`Добавить ${product.name}`}
-                  disabled={busy} onPress={() => onQuantity(product, 1)} style={styles.cardControl}>
-                  <Text style={styles.cardControlText}>+</Text>
-                </Pressable>
-              </View> : <Pressable accessibilityRole="button" accessibilityLabel={`${stopped ? 'Нет в наличии' : 'Добавить'} ${product.name}${stopped ? '' : ', ' + money(product.price)}`}
-                accessibilityState={{disabled: stopped || busy}} disabled={stopped || busy}
-                onPress={() => onQuickAdd(product)}
-                style={[styles.cardPrice, stopped ? styles.cardStopped : {backgroundColor: color}]}>
-                <Text style={styles.cardPriceText}>{stopped ? 'Нет в наличии' : money(product.price)}</Text>
-              </Pressable>}
-            </View>
-          );
-        })}
-      </View>
-    </View>
-  );
-}
-
-type StorefrontStyles = ReturnType<typeof createStyles>;
-const lightStyles = createStyles(false);
-const darkStyles = createStyles(true);
-
-function createStyles(dark: boolean) {
-  const surface = dark ? '#181518' : '#FFFFFF';
-  const raised = dark ? '#2B2629' : '#F4F1F2';
-  const text = dark ? '#F4EDF0' : '#262024';
-  const muted = dark ? '#C9BBBF' : '#756F72';
-  const border = dark ? '#473B40' : '#EEE8EA';
-  return StyleSheet.create({
-    screen: {flex: 1, backgroundColor: surface},
-    top: {paddingHorizontal: storefrontInset, backgroundColor: dark ? surface : '#E5E7EB'},
-    topRow: {height: 48, flexDirection: 'row', alignItems: 'center', gap: 8},
-    headerSide: {width: 44, height: 44, justifyContent: 'center'},
-    headerProfile: {width: 44, height: 44, alignItems: 'flex-end', justifyContent: 'center'},
-    headerClose: {color: text, fontSize: 31, lineHeight: 34, marginLeft: 3},
-    settingsIcon: {width: 22, height: 22, marginRight: 3, justifyContent: 'center', gap: 3},
-    settingsIconRow: {height: 8, justifyContent: 'center'},
-    settingsIconTrack: {height: 2, borderRadius: 1, backgroundColor: text},
-    settingsIconKnob: {position: 'absolute', width: 8, height: 8, borderRadius: 4, borderWidth: 2,
-      borderColor: text, backgroundColor: dark ? raised : '#E5E7EB'},
-    settingsIconKnobLeft: {left: 4},
-    settingsIconKnobRight: {right: 4},
-    profileHeaderCenter: {flex: 1, alignItems: 'center'},
-    profileHeaderTitle: {fontSize: 19, fontWeight: '800', color: text},
-    headerIcon: {width: 32, height: 32},
-    profileIcon: {width: 26, height: 26},
-    backChevron: {width: 11, height: 11, marginLeft: 6, borderBottomWidth: 2, borderLeftWidth: 2, transform: [{rotate: '45deg'}]},
-    branchButton: {flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5},
-    branchName: {fontSize: 18, fontWeight: '800', flexShrink: 1},
-    branchChevron: {width: 8, height: 8, marginLeft: 4, borderBottomWidth: 2, borderRightWidth: 2, transform: [{rotate: '45deg'}]},
-    storefrontTop: {backgroundColor: dark ? surface : '#E5E7EB'},
-    storyStrip: {backgroundColor: dark ? surface : '#E5E7EB'},
-    stories: {paddingHorizontal: storefrontInset, paddingTop: 8, paddingBottom: 24, gap: 12},
-    story: {width: 144, height: 192, borderRadius: 24, overflow: 'hidden', justifyContent: 'center', backgroundColor: raised},
-    storyBackdrop: {position: 'absolute', width: '100%', height: '100%'},
-    storyForeground: {width: '100%', height: '100%'},
-    storyFallback: {color: text, fontSize: 18, fontWeight: '700', textAlign: 'center', padding: 12},
-    categoryBarShell: {backgroundColor: dark ? surface : '#E5E7EB'},
-    categoryBar: {backgroundColor: surface, borderTopLeftRadius: 32, borderTopRightRadius: 32, minHeight: 72, justifyContent: 'center', overflow: 'hidden'},
-    categoryViewport: {overflow: 'hidden'},
-    categories: {paddingHorizontal: storefrontInset, gap: 8, alignItems: 'center', minHeight: 72},
-    chip: {paddingHorizontal: 15, minHeight: 44, justifyContent: 'center', borderRadius: 22, borderWidth: 1, borderColor: 'transparent'},
-    activeChipText: {color: '#FFFFFF'},
-    bonusChip: {flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: dark ? '#302129' : '#FFFEFE'},
-    bonusStar: {width: 20, height: 20, resizeMode: 'contain'},
-    bonusShadeFrame: {...StyleSheet.absoluteFill, borderRadius: 22, overflow: 'hidden'},
-    bonusShade: {width: '100%', height: '100%'},
-    bonusLabel: {fontWeight: '800'},
-    chipText: {fontSize: 14, fontWeight: '700', color: muted},
-    tabs: {flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: border, backgroundColor: surface},
-    tab: {flex: 1, minHeight: 52, padding: 4, alignItems: 'center', justifyContent: 'center'},
-    footerContent: {paddingBottom: 40},
-    productRow: {paddingHorizontal: 8, paddingBottom: 4, backgroundColor: surface},
-    categoryBlock: {paddingHorizontal: 8, paddingTop: 16, backgroundColor: surface},
-    categoryTitle: {fontSize: 30, fontWeight: '800', color: text, marginBottom: 8, marginLeft: storefrontInset - 8},
-    grid: {flexDirection: 'row', flexWrap: 'wrap', columnGap: 4, rowGap: 4},
-    card: {width: '49%', padding: 8, borderRadius: 32, backgroundColor: surface, alignItems: 'center'},
-    cardOpen: {width: '100%', alignItems: 'center'},
-    cardPhoto: {width: '100%', aspectRatio: 1, borderRadius: 24, overflow: 'hidden', backgroundColor: surface},
-    cardTitle: {fontSize: 20, fontWeight: '700', color: text, marginTop: 8, minHeight: 56, textAlign: 'center'},
-    cardPrice: {fontSize: 16, fontWeight: '800', marginTop: 8, minHeight: 40, width: '100%', textAlign: 'center', textAlignVertical: 'center', color: '#FFFFFF', borderRadius: 24, overflow: 'hidden'},
-    cardPriceText: {fontSize: 16, fontWeight: '800', color: '#FFFFFF', textAlign: 'center', paddingVertical: 9},
-    cardControls: {marginTop: 8, minHeight: 40, width: '100%', borderRadius: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
-    cardControl: {minWidth: 42, minHeight: 40, alignItems: 'center', justifyContent: 'center'},
-    cardControlText: {fontSize: 20, fontWeight: '700', color: '#FFFFFF'},
-    cardStopped: {backgroundColor: raised, color: muted},
-    disabled: {opacity: 0.45},
-    fullImage: {width: '100%', height: '100%'},
-    photoFallback: {backgroundColor: raised, alignItems: 'center', justifyContent: 'center'},
-    center: {flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 14},
-    profileBackdrop: {backgroundColor: dark ? raised : '#E5E7EB'},
-    profileBody: {flex: 1},
-    profileSurface: {flex: 1, backgroundColor: surface, borderTopLeftRadius: 32, borderTopRightRadius: 32, overflow: 'hidden'},
-    muted: {color: muted, fontSize: 14, lineHeight: 21},
-    empty: {padding: 25, alignItems: 'center', gap: 9},
-    emptyTitle: {fontSize: 19, fontWeight: '700', color: text, textAlign: 'center'},
-    retry: {paddingHorizontal: 22, paddingVertical: 13, borderRadius: 14},
-    retryText: {color: 'white', fontWeight: '700'},
-    inlineError: {margin: 20, padding: 12},
-    inlineErrorText: {textAlign: 'center'},
-    cartError: {color: '#C52736', textAlign: 'center', margin: 16},
-    modalScrim: {flex: 1, backgroundColor: 'rgba(25,10,14,.45)', justifyContent: 'flex-end'},
-    promptScrim: {flex: 1, backgroundColor: 'rgba(25,10,14,.55)', justifyContent: 'center', padding: 24},
-    promptBox: {backgroundColor: surface, borderRadius: 28, padding: 24, gap: 12},
-    promptAction: {borderRadius: 48, minHeight: 52, alignItems: 'center', justifyContent: 'center'},
-    promptActionText: {color: '#FFFFFF', fontWeight: '700', fontSize: 16},
-    branchSheet: {
-      backgroundColor: surface,
-      borderTopLeftRadius: 30,
-      borderTopRightRadius: 30,
-      paddingHorizontal: 22,
-      paddingBottom: 16,
-      maxHeight: '80%',
-    },
-    grab: {
-      height: 5,
-      width: 42,
-      borderRadius: 3,
-      backgroundColor: '#D8D2D3',
-      alignSelf: 'center',
-      marginTop: 12,
-      marginBottom: 20,
-    },
-    sheetTitle: {fontSize: 22, fontWeight: '800', color: text, marginBottom: 14},
-    branchRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingVertical: 16,
-      borderBottomWidth: 1,
-      borderBottomColor: border,
-    },
-    branchRowName: {fontSize: 17, fontWeight: '700', color: text},
-    productModal: {flex: 1, justifyContent: 'flex-end'},
-    productSheet: {
-      height: '94%',
-      backgroundColor: surface,
-      borderTopLeftRadius: 30,
-      borderTopRightRadius: 30,
-    },
-    productHandle: {height: 36, justifyContent: 'center'},
-    productGrab: {marginTop: 0, marginBottom: 0},
-    productContent: {paddingHorizontal: 17, paddingBottom: 28},
-    productPhoto: {width: '100%', height: 214, marginTop: 8, marginBottom: 14, backgroundColor: surface},
-    productTitle: {fontSize: 27, fontWeight: '800', color: text},
-    description: {fontSize: 15, lineHeight: 23, color: muted, marginTop: 9},
-    optionGroup: {marginTop: 18},
-    groupTitle: {fontSize: 18, fontWeight: '800', color: text, marginBottom: 12},
-    segmentRow: {flexDirection: 'row', backgroundColor: raised, borderRadius: 14, padding: 4, gap: 4},
-    segment: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: 43,
-      borderRadius: 11,
-      paddingHorizontal: 6,
-    },
-    selectedSegment: {backgroundColor: surface},
-    selectedOption: {backgroundColor: dark ? '#3A252E' : '#FFF2F3'},
-    segmentText: {fontSize: 13, fontWeight: '700', color: text, textAlign: 'center'},
-    optionWrap: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
-    optionItem: {alignItems: 'center'},
-    quantityRow: {flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 4},
-    quantityButton: {paddingHorizontal: 10, paddingVertical: 3},
-    quantityText: {fontSize: 16, fontWeight: '700'},
-    optionChip: {
-      borderWidth: 1,
-      borderColor: border,
-      borderRadius: 13,
-      paddingHorizontal: 14,
-      paddingVertical: 11,
-    },
-    optionText: {fontSize: 14, fontWeight: '600', color: text},
-    required: {fontSize: 13, marginTop: 9},
-    productBottom: {
-      paddingHorizontal: 17,
-      paddingTop: 14,
-      paddingBottom: 10,
-      backgroundColor: surface,
-    },
-    configuredPrice: {
-      fontSize: 16,
-      fontWeight: '700',
-      color: '#FFFFFF',
-      paddingVertical: 16,
-      textAlign: 'center',
-      borderRadius: 28,
-    },
-    checkoutNotice: {fontSize: 13, color: muted, marginTop: 4, textAlign: 'center'},
-  });
 }

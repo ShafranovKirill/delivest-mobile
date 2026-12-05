@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Keyboard, Linking, Text, TextInput, View} from 'react-native';
-import {ApiError, type ApiRequest} from './diagnosticsApi';
-import type {Confirmation} from './mobileSession';
+import {ApiError, type ApiRequest} from '../diagnosticsApi';
+import type {Confirmation} from '../mobileSession';
 import {telephoneLink} from './profile';
 import {ProfileLink, ProfileLoadState, ProfileScroll, useProfileResource, useProfileStyles, type AccountTheme} from './ProfileLayout';
 

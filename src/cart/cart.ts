@@ -1,6 +1,6 @@
-import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
-import type {Address, Mode} from './fulfillment';
-import type {Order} from './stageFiveOrders';
+import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
+import type {Address, Mode} from '../fulfillment/fulfillment';
+import type {Order} from '../orders/orders';
 
 export type Payment = 'cash' | 'card_offline' | 'online';
 export type SavedMethod = {id: string; title: string; last4?: string | null};

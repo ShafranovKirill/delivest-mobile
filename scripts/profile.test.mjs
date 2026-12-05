@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {deleteProfileAddress, getProfileAddresses, saveProfileAddress} from '../src/profile.ts';
+import {deleteProfileAddress, getProfileAddresses, saveProfileAddress} from '../src/profile/profile.ts';
 
 test('profile creates, edits and deletes only the selected address', async () => {
   const details = {

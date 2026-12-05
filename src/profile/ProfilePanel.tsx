@@ -1,13 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Image, Linking, Pressable, ScrollView, Switch, Text, View, type ImageSourcePropType} from 'react-native';
-import type {ApiRequest} from './diagnosticsApi';
-import type {useMobilePush} from './useMobilePush';
-import type {Branch} from './storefront';
+import type {ApiRequest} from '../diagnosticsApi';
+import type {useMobilePush} from '../useMobilePush';
+import type {Branch} from '../storefront';
 import {
   documentTitles, emailLink, getDocument, getFranchiseProfile, getLoyalty, getProfile, getProfileAddresses, getRunningPromotions,
   phoneDisplay, telephoneLink, type DocumentKind,
 } from './profile';
-import {activeOrders, savedMethods} from './stageFiveOrders';
+import {activeOrders, savedMethods} from '../orders/orders';
 import {ProfileAddresses} from './ProfileAddresses';
 import {ProfileDeletion} from './ProfileDeletion';
 import {ProfileLink, ProfileLoadState, ProfileScroll, useProfileResource, useProfileStyles, type AccountTheme} from './ProfileLayout';
@@ -71,15 +71,15 @@ export function ProfileHome({
         <ProfileBalance key={branchId} api={api} styles={styles} branchId={branchId} onLoyalty={onLoyalty} />
         <ProfileShortcut styles={styles} tone="shortcutOrders" label="Мои заказы"
           detail={orders.data == null ? 'История заказов' : orders.data ? `Активных · ${orders.data}` : 'Нет активных'}
-          icon={require('./icons/checkout/basket-filled.png')} onPress={() => onOrders('active')} />
+          icon={require('../icons/checkout/basket-filled.png')} onPress={() => onOrders('active')} />
         {cards.data?.canSave !== false || cards.data.count > 0 ? (
           <ProfileShortcut styles={styles} tone="shortcutMethods" label="Способы оплаты"
             detail={cards.data?.count ? countLabel(cards.data.count, 'карта', 'карты', 'карт') : cards.data ? 'Нет карт' : 'Карты'}
-            icon={require('./icons/checkout/credit-card-filled.png')} onPress={() => onOrders('methods')} />
+            icon={require('../icons/checkout/credit-card-filled.png')} onPress={() => onOrders('methods')} />
         ) : null}
         <ProfileShortcut styles={styles} tone="shortcutAddresses" label="Адреса доставки"
           detail={addresses.data == null ? 'Мои адреса' : countLabel(addresses.data, 'адрес', 'адреса', 'адресов')}
-          icon={require('./icons/storefront/address-home.png')} onPress={() => onNavigate('addresses')} />
+          icon={require('../icons/storefront/address-home.png')} onPress={() => onNavigate('addresses')} />
       </ScrollView>
       <ProfileContacts api={api} info={branchInfo} styles={styles} />
       {branchId ? <ProfilePromotions key={branchId} api={api} branchId={branchId} dark={theme.dark} styles={styles} /> : null}
@@ -118,7 +118,7 @@ function ProfileContacts({api, info, styles}: {
         {call && (
           <Pressable accessibilityRole="link" accessibilityLabel={`Позвонить ${phoneDisplay(phone)}`}
             onPress={() => open(call)} style={styles.contactButton}>
-            <Image source={require('./icons/storefront/phone.png')} style={styles.contactIcon} />
+            <Image source={require('../icons/storefront/phone.png')} style={styles.contactIcon} />
             <Text style={styles.contactLabel}>{phoneDisplay(phone)}</Text>
           </Pressable>
         )}
@@ -165,7 +165,7 @@ function ProfileBalance({api, styles, branchId, onLoyalty}: {
       : result.error ? 'Посмотреть баланс' : 'Недоступны';
   return (
     <ProfileShortcut styles={styles} tone="shortcutBonus" label="Бонусы"
-      icon={require('./icons/storefront/bonus_star.png')} onPress={onLoyalty}
+      icon={require('../icons/storefront/bonus_star.png')} onPress={onLoyalty}
       detail={detail} />
   );
 }
@@ -184,7 +184,7 @@ function ProfilePromotions({api, branchId, dark, styles}: {
           <Image
             accessible={false}
             style={styles.promotionsEmptyArt}
-            source={dark ? require('./icons/storefront/promotions-empty-dark.png') : require('./icons/storefront/promotions-empty.png')}
+            source={dark ? require('../icons/storefront/promotions-empty-dark.png') : require('../icons/storefront/promotions-empty.png')}
           />
           <Text style={styles.promotionTitle}>Сейчас акций нет</Text>
           <Text style={styles.body}>Заглядывайте сюда, чтобы не пропустить новые предложения.</Text>

@@ -15,13 +15,13 @@ import {
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {DeliveryMap} from './DeliveryMap';
-import {BasketLoader} from './BasketLoader';
+import {BasketLoader} from '../BasketLoader';
 import {AddressDetails, AddressField, type AddressDetailsValues} from './DeliveryAddressFields';
 import type {useFulfillment} from './useFulfillment';
-import {money, type Branch} from './storefront';
-import {branchHoursToday} from './orderTime';
+import {money, type Branch} from '../storefront';
+import {branchHoursToday} from '../orderTime';
 import {formatDeliveryAddress, fulfillmentMethods, splitStreetLine, type Address, type DeliveryQuote} from './fulfillment';
-import {phoneDisplay, telephoneLink} from './profile';
+import {phoneDisplay, telephoneLink} from '../profile/profile';
 
 type Fulfillment = ReturnType<typeof useFulfillment>;
 type CustomerMode = Fulfillment['mode'];
@@ -356,7 +356,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                       <Text accessibilityRole="header" style={styles.sectionTitle}>Мои адреса</Text>
                       <Pressable accessibilityRole="button" accessibilityLabel="Новый адрес" disabled={confirming || savingAddress}
                         onPress={() => editAddress(null)} style={[styles.newAddress, (confirming || savingAddress) && styles.disabled]}>
-                        <Image source={require('./icons/storefront/address-plus.png')} style={[styles.bookIcon, {tintColor: color}]} />
+                        <Image source={require('../icons/storefront/address-plus.png')} style={[styles.bookIcon, {tintColor: color}]} />
                         <Text style={[styles.actionText, {color}]}>Новый адрес</Text>
                       </Pressable>
                     </View>
@@ -378,7 +378,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                               </Pressable>
                               <Pressable accessibilityRole="button" accessibilityLabel={`Изменить адрес: ${label}`}
                                 onPress={() => editAddress(item)} disabled={confirming} style={styles.editAddress}>
-                                <Image source={require('./icons/storefront/address-edit.png')} style={[styles.bookIcon, {tintColor: color}]} />
+                                <Image source={require('../icons/storefront/address-edit.png')} style={[styles.bookIcon, {tintColor: color}]} />
                               </Pressable>
                             </View>
                           );
@@ -410,7 +410,7 @@ export function FulfillmentPanel({branch, branches, fulfillment, color, dark, on
                               const link = telephoneLink(previewPhone);
                               if (link) void Linking.openURL(link).catch(() => undefined);
                             }}>
-                              <Image source={require('./icons/storefront/phone.png')} style={[styles.phoneIcon, {tintColor: color}]} />
+                              <Image source={require('../icons/storefront/phone.png')} style={[styles.phoneIcon, {tintColor: color}]} />
                               <Text style={[styles.phoneLabel, {color}]}>{phoneDisplay(previewPhone)}</Text>
                             </Pressable>
                           ) : null}

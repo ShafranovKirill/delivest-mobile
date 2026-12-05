@@ -1,20 +1,20 @@
-import {BasketLoader} from './BasketLoader';
-import {draftTotals} from './stageFiveCart';
+import {BasketLoader} from '../BasketLoader';
+import {draftTotals} from './cart';
 import React, {useCallback, useEffect, useState} from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import type {Branch, Category, Product} from './storefront';
-import {mediaUrl, money} from './storefront';
-import {getQuote} from './fulfillment';
-import type {useFulfillment} from './useFulfillment';
-import type {useStageFiveCart} from './useStageFiveCart';
-import {cartQuantityLabel, promoErrorMessage, type Cart, type DraftLine} from './stageFiveCart';
-import type {ApiRequest} from './diagnosticsApi';
+import type {Branch, Category, Product} from '../storefront';
+import {mediaUrl, money} from '../storefront';
+import {getQuote} from '../fulfillment/fulfillment';
+import type {useFulfillment} from '../fulfillment/useFulfillment';
+import type {useCart} from './useCart';
+import {cartQuantityLabel, promoErrorMessage, type Cart, type DraftLine} from './cart';
+import type {ApiRequest} from '../diagnosticsApi';
 import {CheckoutForm, CheckoutSheet} from './CheckoutForm';
-import {getRunningPromotions} from './profile';
-import {useProfileResource} from './ProfileLayout';
+import {getRunningPromotions} from '../profile/profile';
+import {useProfileResource} from '../profile/ProfileLayout';
 
 type Props = {
-  basket: ReturnType<typeof useStageFiveCart>;
+  basket: ReturnType<typeof useCart>;
   branch: Branch | null | undefined;
   fulfillment: ReturnType<typeof useFulfillment>;
   color: string;
@@ -34,7 +34,7 @@ type Props = {
   onAddRecommendation: (product: Product) => void;
 };
 
-export function StageFiveCartPanel({api, basket, branch, fulfillment, color, dark, onChooseFulfillment,
+export function CartPanel({api, basket, branch, fulfillment, color, dark, onChooseFulfillment,
   onOrderInteraction, checkoutOpen, onCheckout, canEditLine, onEditLine, promoTarget, apiUrl, onContinueShopping,
   categories, onOpenRecommendation, onAddRecommendation}: Props) {
   const [checkoutStarted, setCheckoutStarted] = useState(false);

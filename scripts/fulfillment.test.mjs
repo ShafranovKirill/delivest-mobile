@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addressAt, cartChanges, deliverySettings, encodeFulfillmentChoice, fulfillmentMethods, getQuote, hasPoint, loadCart,
   formatDeliveryAddress, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor, updateCartMode,
-} from '../src/fulfillment.ts';
+} from '../src/fulfillment/fulfillment.ts';
 
 test('checkout preserves house and apartment details from the combined street field', () => {
   const street = splitStreetLine('Софийская наб., д. 34 стр. 4');

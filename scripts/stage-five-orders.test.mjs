@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   activeOrders, cancelOrder, guestOrderStatus, guestOrderTiming, guestPaymentStatus, orderAddressLines, orderHistory,
   orderPayment, paymentAction, paymentUrl, readOrder, subscribeToOrders, terminalOrder,
-} from '../src/stageFiveOrders.ts';
+} from '../src/orders/orders.ts';
 
 test('loads unfinished orders across branches and follows cursor beyond recent hours', async () => {
   const requests = [];

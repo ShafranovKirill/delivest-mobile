@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   cartQuantityLabel, changeDraft, checkoutAddress, checkoutStorageKey, draftIdentity, draftTotals, emptyDraft, postCheckout, promoErrorMessage, promoMutation, reconcileLine,
   recoverCheckout, repeatOrderNotices, resolveCartAddition, serverLine, validPending,
-} from '../src/stageFiveCart.ts';
+} from '../src/cart/cart.ts';
 
 const modifiers = [{id: 'size', quantity: 1}, {id: 'cheese', quantity: 2}];
 const item = {
