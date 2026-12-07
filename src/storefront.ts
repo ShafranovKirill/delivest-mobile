@@ -16,6 +16,7 @@ export type Branch = {
     longitude?: number | null;
     delivery?: {map_address?: boolean; address_mode_set?: boolean; show_city?: boolean} | null;
     fulfillment_methods?: string[] | null;
+    online_card_prepayment?: boolean;
   };
 };
 export function initialStorefrontBranch(branches: Branch[], savedId: string | null) {

@@ -217,6 +217,8 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   const [quote, setQuote] = useState<{address: Address; branchId: string; subtotal: number; result: DeliveryQuote | null} | null>(null);
   const [quoteRequest, retryQuote] = useState(0);
   const activePayment = payment && paymentConfig.methods.includes(payment) ? payment : paymentConfig.methods[0];
+  const paymentLabel = (method: Payment) =>
+    method === 'online' && branch?.branch_info?.online_card_prepayment ? 'Тестовая оплата картой онлайн' : payments[method];
   const {cart: pricedCart, total: cartTotal, preliminary} = draftTotals(draft);
   const branchId = branch?.id;
   const address = delivery ? selected?.address ?? null : null;
@@ -344,7 +346,7 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
       <View style={styles.section}>
         <Text style={[styles.sectionLabel, {color: theme.secondary}]}>Способ оплаты</Text>
         <Row icon={activePayment === 'cash' ? artwork.cash : artwork.card}
-          title={activePayment ? payments[activePayment] : 'Выбрать способ оплаты'} caption="Изменить способ оплаты"
+          title={activePayment ? paymentLabel(activePayment) : 'Выбрать способ оплаты'} caption="Изменить способ оплаты"
           onPress={() => setPicker('payment')} disabled={busy} theme={theme} />
       </View>
       <View style={styles.section}>
@@ -417,7 +419,7 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
       {picker === 'payment' ? (
         <CheckoutSheet title="Способ оплаты" theme={theme} onClose={() => setPicker(null)}>
           {paymentConfig.methods.length ? paymentConfig.methods.map(method => (
-            <Option key={method} label={payments[method]} selected={activePayment === method} color={color} theme={theme} onPress={() => {
+            <Option key={method} label={paymentLabel(method)} selected={activePayment === method} color={color} theme={theme} onPress={() => {
               change(() => {setPayment(method); setSavedMethod(null); setSaveMethod(false);});
               if (method !== 'online' || !paymentConfig.allowSaved) setPicker(null);
             }} />

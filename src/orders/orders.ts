@@ -9,6 +9,7 @@ export type Order = {
   fulfillment_type: string;
   payment_method: string;
   awaiting_payment: boolean;
+  card_payment_state?: 'pending' | 'confirmed' | 'review' | 'declined' | 'refund_pending' | 'partially_refunded' | 'refunded';
   payment_retry_available?: boolean;
   saved_payment_fallback_available?: boolean;
   can_cancel?: boolean;
@@ -68,6 +69,10 @@ export function guestPaymentStatus(order: Order, returning = false) {
   if (order.payment_method === 'cash') return 'Наличными';
   if (order.payment_method === 'card_offline') return 'Картой при получении';
   if (order.payment_method !== 'online') return 'При получении';
+  if (order.card_payment_state === 'review') return 'Проверяем оплату';
+  if (order.card_payment_state === 'refund_pending') return 'Возврат в обработке';
+  if (order.card_payment_state === 'refunded') return 'Оплата возвращена';
+  if (order.card_payment_state === 'partially_refunded') return 'Часть оплаты возвращена';
   if (!order.awaiting_payment) return order.status === 'cancelled' ? 'Онлайн' : 'Оплата подтверждена';
   const action = paymentAction(order, returning);
   if (action === 'retry' || action === 'fallback') return 'Оплата не прошла';
