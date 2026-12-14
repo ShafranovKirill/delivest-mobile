@@ -49,6 +49,7 @@ const cartConflict = new Set([
   'fulfillment_unavailable', 'points_unavailable', 'insufficient_points', 'points_over_limit',
   'product_unavailable', 'combo_requires_delivest', 'cart_is_empty', 'cart_branch_mismatch', 'promo_gift_not_available',
   'branch_not_found', 'cart_not_found', 'cart_already_ordered', 'promo_unavailable',
+  'promo_certificate_invalid', 'promo_certificate_changed', 'promo_certificate_unavailable', 'promo_certificate_incompatible',
 ]);
 const timeConflict = new Set(['cook_by_in_past', 'cook_by_outside_hours', 'preorder_unavailable', 'branch_closed', 'branch_paused']);
 const paymentPreflight = new Set([

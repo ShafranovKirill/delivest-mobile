@@ -164,8 +164,11 @@ test('a known combo rejection unlocks the draft and keeps the item editable', as
   assert.equal(app.calls.filter(request => request.method === 'POST').length, 1);
 });
 
-for (const code of ['preorder_unavailable', 'cook_by_outside_hours']) {
-  test(`a known time rejection (${code}) clears the pending operation and preserves the cart`, async () => {
+for (const code of [
+  'preorder_unavailable', 'cook_by_outside_hours',
+  'promo_certificate_invalid', 'promo_certificate_changed', 'promo_certificate_unavailable', 'promo_certificate_incompatible',
+]) {
+  test(`a known checkout rejection (${code}) clears the pending operation and preserves the cart`, async () => {
     const app = cartFixture(async ({path}, ApiError) => {
       if (path.includes('/recovery')) throw new ApiError(404, 'order_not_found');
       throw new ApiError(422, code);
@@ -184,6 +187,23 @@ for (const code of ['preorder_unavailable', 'cook_by_outside_hours']) {
     assert.equal(app.calls.filter(request => request.method === 'POST').length, 1);
   });
 }
+
+test('checkout preserves the pending operation after an unknown validation reply or server error', async () => {
+  for (const [status, code] of [[422, 'order_failed'], [503, 'promo_certificate_unavailable']]) {
+    const app = cartFixture(async ({path}, ApiError) => {
+      if (path.includes('/recovery')) throw new ApiError(404, 'order_not_found');
+      throw new ApiError(status, code);
+    });
+    app.storage.set(pendingKey, JSON.stringify(order));
+    app.render();
+    await tick();
+    assert.equal(await app.render().retry(), false);
+    const updated = app.render();
+    assert.equal(updated.pending.key, order.key);
+    assert.equal(app.storage.get(pendingKey), JSON.stringify(order));
+    assert.match(updated.error, /Восстановить заказ/);
+  }
+});
 
 test('pickup checkout uses the updated cart preparation without switching branches', () => {
   const runtime = hookRuntime();
