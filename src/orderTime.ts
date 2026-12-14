@@ -1,3 +1,5 @@
+import {mergeOrderWindows, orderTimeTimeline} from './orderTimeTimeline.ts';
+
 export type OrderDayHours = {
   enabled: boolean;
   open?: string | null;
@@ -17,6 +19,9 @@ export type BranchSchedule = {
   kitchen_minutes?: number | null;
   packing_minutes?: number | null;
   travel_minutes?: number | null;
+  preorder_enabled?: boolean | null;
+  preorder_when_closed?: boolean | null;
+  preorder_days?: number | null;
 };
 
 const dayMinutes = 1440;
@@ -25,16 +30,21 @@ const iso = (minute: number) => new Date(minute * 60_000).toISOString();
 const dateKey = (minute: number) => iso(minute).slice(0, 10);
 const clockLabel = (minute: number) => iso(minute).slice(11, 16);
 
+const formatters = new Map<string | null | undefined, Intl.DateTimeFormat>();
+
 function wallMinute(now: Date, zone?: string | null) {
-  let formatter: Intl.DateTimeFormat;
+  let formatter = formatters.get(zone);
   const options = {
     year: 'numeric', month: 'numeric', day: 'numeric',
     hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
   } as const;
-  try {
-    formatter = new Intl.DateTimeFormat('en-GB', {...options, timeZone: zone || undefined});
-  } catch {
-    formatter = new Intl.DateTimeFormat('en-GB', {...options, timeZone: 'UTC'});
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat('en-GB', {...options, timeZone: zone || undefined});
+    } catch {
+      formatter = new Intl.DateTimeFormat('en-GB', {...options, timeZone: 'UTC'});
+    }
+    formatters.set(zone, formatter);
   }
   const part = Object.fromEntries(formatter.formatToParts(now).map(({type, value}) => [type, Number(value)]));
   return Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second) / 60_000;
@@ -52,12 +62,12 @@ function windowFor(info: BranchSchedule, day: number, useCutoff = true) {
   const hasWeek = !!weekly && Object.keys(weekly).length > 0;
   const exception = info.special_hours?.[dateKey(day)];
   const row = exception ?? weekly?.[weekdays[new Date(day * 60_000).getUTCDay()]];
-  if (!row) return hasWeek ? null : {start: day, end: day + dayMinutes, explicit: false, continuous: true};
+  if (!row) return hasWeek ? null : {start: day, end: day + dayMinutes, explicit: false};
   if (String(row.enabled) !== 'true') return null;
   const open = parseClock(row.open) ?? 0;
   const cutoff = useCutoff && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.order_until ?? '') ? parseClock(row.order_until) : null;
   const end = cutoff ?? parseClock(row.close) ?? dayMinutes;
-  return {start: day + open, end: day + end + (end <= open ? dayMinutes : 0), explicit: cutoff !== null, continuous: false};
+  return {start: day + open, end: day + end + (end <= open ? dayMinutes : 0), explicit: cutoff !== null};
 }
 
 export type BranchNotice = {
@@ -122,42 +132,39 @@ export function orderTimes(
   const lead = info.timing_mode === 'calculated'
     ? preparation + (onlyPickup ? 0 : travel)
     : onlyPickup ? Math.max(20, Math.round(fixed / 2)) : fixed;
-  const earliest = Math.ceil(at) + lead;
-  const eta = Math.ceil(earliest / 10) * 10;
+  const instant = now.getTime() / 60_000;
+  const earliest = Math.ceil(instant) + lead;
+  const wallAt = (minute: number) => wallMinute(new Date(minute * 60_000), info.timezone);
+  const localEta = wallAt(earliest);
+  const roundedEta = earliest + Math.ceil(localEta / 10) * 10 - localEta;
   const maintenance = info.maintenance?.enabled === true;
   const paused = maintenance || info.intake?.mode === 'paused';
-  const windows = paused
-    ? []
-    : [-1, 0, 1, 2].flatMap(offset => {
-        const window = windowFor(info, today + offset * dayMinutes);
-        return window ? [window] : [];
-      });
-  const currentWindows = windows.filter(({start, end}) => at >= start && at < end);
-  const explicitNow = currentWindows.some(window => window.explicit);
-  const continuous = !Object.keys(info.working_hours ?? {}).length &&
-    !Object.keys(info.special_hours ?? {}).length;
-  const intervals = !paused && continuous
-    ? [{start: earliest, end: today + 3 * dayMinutes}]
-    : windows.map(window => ({
-        start: Math.max(earliest, window.start + (window.continuous ? 0 : lead)),
-        end: window.end,
-      }));
-  const asap = currentWindows.length > 0 &&
-    (explicitNow || intervals.some(({start, end}) => earliest >= start && earliest < end));
-  const canRound = explicitNow || intervals.some(({start, end}) => earliest >= start && eta < end);
-  const estimate = asap ? clockLabel(canRound ? eta : earliest) : null;
-
-  const days = [0, 1, 2].map(offset => {
-    const day = today + offset * dayMinutes;
-    const ranges: Array<{start: number; end: number}> = [];
-    for (const window of intervals) {
-      const start = Math.max(day, window.start);
-      const end = Math.min(window.end, day + dayMinutes);
-      if (start >= end) continue;
-      const previous = ranges.at(-1);
-      if (previous && start <= previous.end) previous.end = Math.max(previous.end, end);
-      else ranges.push({start, end});
+  const daysAhead = Number.isInteger(info.preorder_days)
+    ? Math.max(0, Math.min(30, info.preorder_days!)) : 2;
+  const timeline = orderTimeTimeline(date => wallMinute(date, info.timezone));
+  const windows: Array<{start: number; end: number; explicit: boolean}> = [];
+  if (!paused) {
+    for (let offset = -1; offset <= Math.max(2, daysAhead); offset++) {
+      const window = windowFor(info, today + offset * dayMinutes);
+      if (!window) continue;
+      const start = timeline.boundary(window.start);
+      const end = timeline.boundary(window.end);
+      if (end > start) windows.push({start, end, explicit: window.explicit});
     }
+  }
+  const merged = mergeOrderWindows(windows);
+  const currentWindow = merged.find(({start, end}) => start <= instant && instant < end);
+  const explicitNow = windows.some(({start, end, explicit}) => explicit && start <= instant && instant < end);
+  const intervals = merged.map(({start, end}) => ({start: Math.max(earliest, start + lead), end}));
+  const asap = currentWindow != null && (explicitNow || earliest < currentWindow.end);
+  const canRound = explicitNow || (currentWindow != null && roundedEta < currentWindow.end);
+  const estimate = asap ? clockLabel(canRound ? wallAt(roundedEta) : localEta) : null;
+
+  const dayCount = info.preorder_enabled === false ||
+    (info.preorder_when_closed === false && !currentWindow) ? 0 : daysAhead + 1;
+  const days = Array.from({length: dayCount}, (_, offset) => {
+    const day = today + offset * dayMinutes;
+    const ranges = timeline.selectableRanges(day, intervals);
     const slots = ranges.flatMap(({start, end}) => {
       const starts = [start];
       for (let minute = Math.ceil((start + 1) / 15) * 15; minute < end; minute += 15) starts.push(minute);
@@ -165,7 +172,8 @@ export function orderTimes(
     });
     return {
       date: dateKey(day),
-      label: ['Сегодня', 'Завтра', 'Послезавтра'][offset],
+      label: ['Сегодня', 'Завтра', 'Послезавтра'][offset] ??
+        new Date(day * 60_000).toLocaleDateString('ru-RU', {weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC'}),
       ranges,
       slots,
       times: slots.map(slot => slot.value),
