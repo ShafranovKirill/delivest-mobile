@@ -5,9 +5,11 @@ import {runInNewContext} from 'node:vm';
 import ts from 'typescript';
 
 function load(name, dependencies = {}) {
-  const source = readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8');
+  const filename = name.endsWith('.tsx') ? name : name + '.ts';
+  const source = readFileSync(new URL(`../src/${filename}`, import.meta.url), 'utf8');
   const {outputText} = ts.transpileModule(source, {
-    compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
+    fileName: filename,
+    compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React},
   });
   const exports = {};
   runInNewContext(outputText, {
@@ -32,6 +34,11 @@ function hookRuntime() {
       const state = slot();
       if (changed(state, dependencies)) state.callback = callback;
       return state.callback;
+    },
+    useMemo(compute, dependencies) {
+      const state = slot();
+      if (changed(state, dependencies)) state.value = compute();
+      return state.value;
     },
     useRef(current) {
       return slot().ref ??= {current};
@@ -70,15 +77,19 @@ const owner = 'guest-a';
 const branch = {id: 'branch-a'};
 const fulfillment = {confirmed: {mode: 'pickup', branchId: branch.id}};
 const model = load('cart/cart');
+const {orderTimes} = await import('../src/orderTime.ts');
+const fulfillmentModel = load('fulfillment/fulfillment');
 const pendingKey = model.checkoutStorageKey(config, owner);
 const order = {owner, key: 'operation', branch: branch.id, body: {branch_id: branch.id, cart_id: 'cart', cart_revision: 'rev'}};
 
-function cartFixture(handler) {
+function cartFixture(handler, onScheduleChanged) {
   const runtime = hookRuntime();
   const storage = new Map();
   const calls = [];
   const orders = [];
+  let nextId = 0;
   const device = {
+    uuid: async () => 'operation-' + (++nextId),
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => value === null ? storage.delete(key) : storage.set(key, value),
     clearStoragePrefix: async prefix => {
@@ -89,7 +100,8 @@ function cartFixture(handler) {
   const cart = load('cart/useCart', {
     './cart': model,
     '../diagnosticsApi': diagnostics,
-    '../fulfillment/fulfillment': {fulfillmentMethods: () => ['pickup']},
+    '../fulfillment/fulfillment': {...fulfillmentModel, fulfillmentMethods: () => ['pickup']},
+    '../orderTime': {orderTimes},
     react: runtime.hooks,
     'react-native': {AppState: {addEventListener: () => ({remove() {}})}},
   });
@@ -100,7 +112,7 @@ function cartFixture(handler) {
   return {
     ...cart, storage, calls, orders,
     render: () => runtime.render(() => cart.useCart({
-      api, config, owner, branch, fulfillment, onOrder: id => orders.push(id),
+      api, config, owner, branch, fulfillment, onOrder: id => orders.push(id), onScheduleChanged,
     })),
   };
 }
@@ -150,6 +162,138 @@ test('a known combo rejection unlocks the draft and keeps the item editable', as
   assert.equal(app.storage.has(pendingKey), false);
   assert.equal(await updated.retry(), false);
   assert.equal(app.calls.filter(request => request.method === 'POST').length, 1);
+});
+
+for (const code of [
+  'preorder_unavailable', 'cook_by_outside_hours',
+  'promo_certificate_invalid', 'promo_certificate_changed', 'promo_certificate_unavailable', 'promo_certificate_incompatible',
+]) {
+  test(`a known checkout rejection (${code}) clears the pending operation and preserves the cart`, async () => {
+    const app = cartFixture(async ({path}, ApiError) => {
+      if (path.includes('/recovery')) throw new ApiError(404, 'order_not_found');
+      throw new ApiError(422, code);
+    });
+    const cartKey = model.cartStorageKey(config, owner, branch.id);
+    const draft = {cart: null, lines: [{id: 'pizza', quantity: 1}], targets: []};
+    app.storage.set(pendingKey, JSON.stringify(order));
+    app.storage.set(cartKey, JSON.stringify(draft));
+    app.render();
+    await tick();
+    assert.equal(await app.render().retry(), false);
+    assert.equal(app.render().pending, null);
+    assert.equal(app.render().draft.lines[0].id, 'pizza');
+    assert.equal(app.storage.has(pendingKey), false);
+    assert.equal(await app.render().retry(), false);
+    assert.equal(app.calls.filter(request => request.method === 'POST').length, 1);
+  });
+}
+
+test('checkout preserves the pending operation after an unknown validation reply or server error', async () => {
+  for (const [status, code] of [[422, 'order_failed'], [503, 'promo_certificate_unavailable']]) {
+    const app = cartFixture(async ({path}, ApiError) => {
+      if (path.includes('/recovery')) throw new ApiError(404, 'order_not_found');
+      throw new ApiError(status, code);
+    });
+    app.storage.set(pendingKey, JSON.stringify(order));
+    app.render();
+    await tick();
+    assert.equal(await app.render().retry(), false);
+    const updated = app.render();
+    assert.equal(updated.pending.key, order.key);
+    assert.equal(app.storage.get(pendingKey), JSON.stringify(order));
+    assert.match(updated.error, /Восстановить заказ/);
+  }
+});
+
+test('pickup checkout uses the updated cart preparation without switching branches', () => {
+  const runtime = hookRuntime();
+  const element = (type, props, ...children) => ({type, props, children});
+  const native = new Proxy({StyleSheet: {create: styles => styles, hairlineWidth: 1}}, {
+    get: (target, key) => target[key] ?? key,
+  });
+  const {CheckoutForm} = load('cart/CheckoutForm.tsx', {
+    react: {...runtime.hooks, createElement: element},
+    'react-native': native,
+    'react-native-safe-area-context': {},
+    '../BasketLoader': {},
+    '../CheckIcon': {},
+    '../fulfillment/fulfillment': fulfillmentModel,
+    '../profile/profile': {},
+    '../orderTime': {orderTimes},
+    '../storefront': {money: String},
+    './cart': model,
+  });
+  const now = new Date('2026-12-01T09:00:00Z');
+  const info = {
+    timezone: 'UTC', timing_mode: 'calculated',
+    working_hours: {tuesday: {enabled: true, open: '10:00', close: '22:00'}},
+  };
+  const branch = {id: 'branch-a', name: 'Cafe', branch_info: info};
+  const fulfillment = {
+    mode: 'pickup', confirmed: {branchId: branch.id, mode: 'pickup'}, methods: ['pickup'],
+    scheduleContext: {info, now, zoneMinutes: null},
+  };
+  const basket = {
+    clearPreview() {}, online: true, paymentState: 'ready', paymentConfig: {methods: ['cash'], saved: []},
+    quantity: 1, maxStars: 0,
+  };
+  const render = prep_minutes => runtime.render(() => CheckoutForm({
+    branch, fulfillment, visible: false,
+    basket: {...basket, draft: {lines: [], targets: [], cart: {prep_minutes, items: [], total_amount: 100}}},
+  }));
+  function find(node, match) {
+    if (Array.isArray(node)) return node.map(child => find(child, match)).find(Boolean);
+    if (!node?.props) return;
+    if (match(node.props)) return node.props;
+    return find(node.children, match);
+  }
+  const timeControl = (tree) => find(tree, props => props.caption === 'Изменить время получения');
+  const submit = (tree) => find(tree, props => props.label === 'Оформить заказ');
+
+  assert.match(timeControl(render(25)).title, /10:25/);
+  assert.match(timeControl(render(50)).title, /10:50/);
+  timeControl(render(25)).onPress();
+  find(render(25), props => props.schedule?.days.length).onConfirm('2026-12-01T10:25:00');
+  const updated = render(50);
+  assert.equal(submit(updated).disabled, true);
+  timeControl(updated).onPress();
+  const chooser = find(render(50), props => props.schedule?.days.length);
+  assert.equal(chooser.schedule.isAvailable('2026-12-01T10:25:00'), false);
+  assert.equal(chooser.schedule.isAvailable('2026-12-01T10:50:00'), true);
+});
+
+test('a stale preorder rejected on the first attempt can be submitted again with a different slot and key', async () => {
+  const cartKey = model.cartStorageKey(config, owner, branch.id);
+  const remoteCart = {
+    id: 'cart', revision: 'revision', fulfillment_type: 'pickup', total_amount: 100,
+    items: [{key: 'row', product_id: 'pizza', quantity: 1, total_price: 100, price: 100}],
+  };
+  const writes = [];
+  let refreshes = 0;
+  const app = cartFixture(async ({path, key, body}, ApiError) => {
+    if (path.includes('/bootstrap')) return {
+      selected_branch: {...branch, branch_info: {timezone: 'UTC', payment_methods: ['cash']}},
+    };
+    if (path.startsWith('/client/cart?')) return {data: remoteCart};
+    assert.equal(path, '/client/orders');
+    writes.push({key, time: body.cook_by});
+    if (writes.length === 1) throw new ApiError(422, 'preorder_unavailable');
+    return {data: {id: 'accepted-order'}};
+  }, () => { refreshes++; });
+  const slot = hours => new Date(Date.now() + hours * 3_600_000).toISOString().slice(0, 16) + ':00';
+  const options = {payment: 'cash', time: slot(2), spendStars: false, saveMethod: false, comment: ''};
+  app.render();
+  await tick();
+  assert.equal(await app.render().submit(options, 100), false);
+  assert.equal(refreshes, 1);
+  assert.equal(app.storage.has(pendingKey), false);
+  assert.equal(JSON.parse(app.storage.get(cartKey)).lines[0].productId, 'pizza');
+
+  const nextTime = slot(4);
+  assert.equal(await app.render().submit({...options, time: nextTime}, 100), true);
+  assert.deepEqual(writes, [{key: 'operation-1', time: options.time}, {key: 'operation-2', time: nextTime}]);
+  assert.deepEqual(app.orders, ['accepted-order']);
+  assert.equal(app.storage.has(cartKey), false);
 });
 
 test('a lost checkout reply keeps the original key and recovers its receipt before another POST', async () => {

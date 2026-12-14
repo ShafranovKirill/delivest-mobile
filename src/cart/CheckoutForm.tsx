@@ -117,7 +117,7 @@ function Segment({label, selected, onPress, disabled, theme}: {
 const clock = (minute: number) => new Date(minute * 60_000).toISOString().slice(11, 16);
 
 function TimeSheet({delivery, schedule, value, onConfirm, onClose, theme, color}: {
-  delivery: boolean; schedule: Fulfillment['schedule']; value: string | null; theme: Theme; color: string;
+  delivery: boolean; schedule: ReturnType<typeof orderTimes>; value: string | null; theme: Theme; color: string;
   onConfirm: (value: string | null) => void; onClose: () => void;
 }) {
   const availableDays = schedule.days.filter(day => day.slots.length > 0);
@@ -225,10 +225,10 @@ export function CheckoutForm({api, branch, basket, fulfillment, onChooseFulfillm
   const subtotal = (preview?.cart.total_amount ?? cartTotal) - stars * 100;
   const currentQuote = quote?.address === address && quote.branchId === branchId && quote.subtotal === subtotal
     ? quote.result : undefined;
-  const schedule = useMemo(() => currentQuote?.minutes != null
-    ? orderTimes(branch?.branch_info, mode, currentQuote.minutes, new Date(), draft.cart?.prep_minutes)
-    : fulfillment.schedule,
-  [branch?.branch_info, mode, currentQuote?.minutes, draft.cart?.prep_minutes, fulfillment.schedule]);
+  const {info, now, zoneMinutes} = fulfillment.scheduleContext;
+  const travel = currentQuote?.minutes ?? zoneMinutes;
+  const prep = draft.cart?.prep_minutes;
+  const schedule = useMemo(() => orderTimes(info, mode, travel, now, prep), [info, mode, travel, now, prep]);
   const firstSlot = schedule.days.find(day => day.slots.length)?.slots[0]?.value;
   const pickedTime = time ?? (!schedule.asap ? firstSlot ?? null : null);
   const timeAvailable = schedule.isAvailable(pickedTime);

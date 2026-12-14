@@ -250,7 +250,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     setTab('profile');
   }, []);
   const cartOnline = online && (!error || !snapshot);
-  const basket = useCart({api, config, owner, online: cartOnline, branch, fulfillment, onOrder});
+  const basket = useCart({api, config, owner, online: cartOnline, branch, fulfillment, onOrder, onScheduleChanged: retry});
   useEffect(() => {
     if (cartOnline && basket.ready) void basket.refresh();
   // Refresh pending local edits when the connection or selected branch changes.

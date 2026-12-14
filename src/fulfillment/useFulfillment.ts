@@ -7,7 +7,7 @@ import {
   hasPoint, loadCart, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor,
 } from './fulfillment';
 import type {Address, DeliveryQuote, FulfillmentCart, FulfillmentChoice, Mode} from './fulfillment';
-import {branchNotice, orderTimes} from '../orderTime';
+import {branchNotice} from '../orderTime';
 import type {Branch, StorefrontSnapshot} from '../storefront';
 
 type Options = {addressMap?: boolean | null; branchRevision?: string; addressSelectionKey?: string; writePrivate?: typeof device.write};
@@ -299,10 +299,11 @@ export function useFulfillment(
     };
   }, [refresh]);
 
-  const schedule = useMemo(() => orderTimes(
-    currentBranch?.branch_info, confirmed?.mode ?? mode, (confirmed ? confirmed.quote : quote)?.minutes ?? null,
-    now, cart?.prep_minutes ?? null,
-  ), [currentBranch?.branch_info, cart?.prep_minutes, confirmed, mode, now, quote]);
+  const scheduleContext = {
+    info: currentBranch?.branch_info,
+    zoneMinutes: (confirmed ? confirmed.quote : quote)?.minutes ?? null,
+    now,
+  };
   const notice = useMemo(() => currentBranch?.branch_info ? branchNotice(currentBranch.branch_info, now) : null,
     [currentBranch?.branch_info, now]);
 
@@ -377,7 +378,7 @@ export function useFulfillment(
   }, [addressSelectionKey, api, branchId, candidateAddress, choiceScope, mode, onBranchChange, options.addressMap, settings.requiresCoordinates, writePrivate]);
 
   return {
-    mode, query, address, suggestions, suggestionError, savedAddresses, quote, schedule,
+    mode, query, address, suggestions, suggestionError, savedAddresses, quote, scheduleContext,
     busy: loadingQuote || locating || confirming, confirming, locating, error, changes,
     confirmed, choiceReady, methods, ...settings,
     branchNotice: notice, addressBookError, savingAddress,

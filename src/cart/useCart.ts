@@ -25,6 +25,7 @@ type Options = {
   branch: Branch | null | undefined;
   fulfillment: ReturnType<typeof useFulfillment>;
   onOrder: (id: string, confirmationUrl?: string | null) => void;
+  onScheduleChanged?: () => void;
 };
 
 type PaymentConfig = {methods: Payment[]; allowSaved: boolean; saved: SavedMethod[]; loyalty: {enabled: boolean; balance: number}};
@@ -42,13 +43,15 @@ const defaults: PaymentConfig = {methods: [], allowSaved: false, saved: [], loya
 const cartConflict = new Set([
   'cart_changed', 'price_changed', 'payment_amount_changed', 'payment_method_disabled',
   'saved_payment_methods_disabled', 'saved_payment_method_not_found', 'saved_payment_method_conflict',
-  'cook_by_in_past', 'cook_by_outside_hours', 'branch_closed', 'branch_paused',
+  'cook_by_in_past', 'cook_by_outside_hours', 'preorder_unavailable', 'branch_closed', 'branch_paused',
   'delivery_outside_zones', 'delivery_below_minimum', 'delivery_no_coordinates',
   'incomplete_delivery_address', 'address_by_operator_unavailable',
   'fulfillment_unavailable', 'points_unavailable', 'insufficient_points', 'points_over_limit',
   'product_unavailable', 'combo_requires_delivest', 'cart_is_empty', 'cart_branch_mismatch', 'promo_gift_not_available',
   'branch_not_found', 'cart_not_found', 'cart_already_ordered', 'promo_unavailable',
+  'promo_certificate_invalid', 'promo_certificate_changed', 'promo_certificate_unavailable', 'promo_certificate_incompatible',
 ]);
+const timeConflict = new Set(['cook_by_in_past', 'cook_by_outside_hours', 'preorder_unavailable', 'branch_closed', 'branch_paused']);
 const paymentPreflight = new Set([
   'saved_payment_methods_disabled', 'saved_payment_method_not_found', 'saved_payment_method_conflict',
 ]);
@@ -104,7 +107,7 @@ function readValue<T>(raw: string | null, fallback: T): T {
   return raw ? JSON.parse(raw) as T : fallback;
 }
 
-export function useCart({api, config, owner, online = true, branch, fulfillment, onOrder}: Options) {
+export function useCart({api, config, owner, online = true, branch, fulfillment, onOrder, onScheduleChanged}: Options) {
   const branchId = branch?.id;
   const scopedBranch = branchId ? cartStorageKey(config, owner, branchId) : '';
   const pendingKey = checkoutStorageKey(config, owner);
@@ -413,9 +416,12 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
     const quote = address ? await getQuote(api, branchId, address, subtotal, settings.requiresCoordinates) : null;
     if (chosen.mode === 'delivery' && quote?.status !== 'ok') throw new Error('Доставка недоступна для выбранного адреса или суммы.');
     const availability = orderTimes(selected.branch_info, chosen.mode, quote?.minutes ?? null, new Date(), cart.prep_minutes);
-    if (!availability.isAvailable(options.time)) throw new Error(availability.paused
-      ? 'Приём заказов временно приостановлен.'
-      : 'Это время недоступно. Выберите другое при оформлении.');
+    if (!availability.isAvailable(options.time)) {
+      onScheduleChanged?.();
+      throw new Error(availability.paused
+        ? 'Приём заказов временно приостановлен.'
+        : 'Это время недоступно. Выберите другое при оформлении.');
+    }
     const delivery = quote?.price ?? 0;
     const total = subtotal + delivery;
     const body: CheckoutBody = {
@@ -446,7 +452,7 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
     const changes = [...(synced.notices ?? [])];
     if (quote && chosen.quote && quote.price !== chosen.quote.price) changes.push('Изменилась стоимость доставки');
     return {cart, total, delivery, stars, body, changes, fingerprint: JSON.stringify({body, delivery, total})};
-  }, [api, branchId, fulfillment.confirmed, refreshPayment, sync]);
+  }, [api, branchId, fulfillment.confirmed, onScheduleChanged, refreshPayment, sync]);
 
   const replay = useCallback(async (saved: CheckoutPending, firstAttempt = false) => {
     if (!validPending(saved, owner) || state.current.pendingKey !== pendingKey || !state.current.mounted) return false;
@@ -464,9 +470,14 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
           if (state.current.pendingKey === pendingKey) {
             setOperation({key: pendingKey, value: null});
             setPreview(null);
-            setError(reason.code === 'combo_requires_delivest'
-              ? 'Комбо недоступно. Вернитесь в корзину, удалите или замените его.'
-              : 'Условия заказа изменились. Обновите корзину и подтвердите новый итог.');
+            if (timeConflict.has(reason.code)) {
+              setError('Это время недоступно. Выберите другое при оформлении.');
+              if (saved.branch === branchId) onScheduleChanged?.();
+            } else {
+              setError(reason.code === 'combo_requires_delivest'
+                ? 'Комбо недоступно. Вернитесь в корзину, удалите или замените его.'
+                : 'Условия заказа изменились. Обновите корзину и подтвердите новый итог.');
+            }
             if (reason.code === 'payment_method_disabled' || paymentPreflight.has(reason.code)) {
               await refreshPayment().catch(() => undefined);
             }
@@ -495,7 +506,7 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
     }
     onOrder(receipt.id, receipt.url);
     return true;
-  }, [api, config, onOrder, owner, pendingKey, refreshPayment, writeOwned]);
+  }, [api, branchId, config, onOrder, onScheduleChanged, owner, pendingKey, refreshPayment, writeOwned]);
 
   const retry = useCallback(async () => {
     if (!checkoutReady) return false;
