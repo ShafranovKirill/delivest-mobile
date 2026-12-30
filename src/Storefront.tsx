@@ -14,9 +14,11 @@ import {
   type ViewProps,
 } from 'react-native';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
-import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
+import type {ApiRequest} from './mobileHttp';
+import type {DiagnosticsConfig} from './mobileConfig';
 import {BranchPicker} from './menu/BranchPicker';
 import {MenuScreen} from './menu/MenuScreen';
+import {editableCartProduct, requiresProductSelection, selectionForProduct} from './menu/productSelection';
 import {Photo} from './menu/Photo';
 import {darkStyles, lightStyles} from './menu/styles';
 import {useCatalog} from './menu/useCatalog';
@@ -35,7 +37,6 @@ import {privateStorageWriter, useCart} from './cart/useCart';
 import {
   adjustModifier,
   configuredPrice,
-  initialSelection,
   money,
   type Product,
   type Selection,
@@ -225,7 +226,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
     setOrderMode(null);
     if (item) {
       setEditingLine(null);
-      setSelection(initialSelection(item));
+      setSelection(selectionForProduct(item));
       setProductId(item.id);
       setTab('menu');
     } else {
@@ -309,18 +310,13 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
 
   function openProduct(item: Product, line?: DraftLine) {
     if (item.stopped || item.is_active === false) return;
-    const selected = new Map(line?.modifiers.map(modifier => [modifier.id, modifier.quantity]));
-    setSelection(line ? Object.fromEntries((item.modifier_groups ?? []).map(group => [
-      group.id, Object.fromEntries(group.modifiers.flatMap(modifier => selected.has(modifier.id)
-        ? [[modifier.id, selected.get(modifier.id)!]] : [])),
-    ])) : initialSelection(item));
+    setSelection(selectionForProduct(item, line));
     setEditingLine(line ?? null);
     setProductId(item.id);
   }
 
   function cartProduct(line: DraftLine) {
-    return products.find(item => item.id === line.productId && !item.stopped && item.is_active !== false &&
-      ((item.modifier_groups?.length ?? 0) > 0 || line.modifiers.length > 0));
+    return editableCartProduct(products, line);
   }
 
   async function addProduct() {
@@ -353,7 +349,7 @@ export function Storefront({config, api, owner, online, onReconnect, onLogout, b
 
   async function quickAdd(item: Product) {
     if (item.stopped || item.is_active === false || adding.current || basket.busy || !basket.ready || basket.pending) return;
-    if ((item.modifier_groups ?? []).some(group => group.min > 0 || (group.max > 0 && group.modifiers.some(modifier => !modifier.stopped && modifier.max_quantity !== 0)))) {
+    if (requiresProductSelection(item)) {
       openProduct(item);
       return;
     }

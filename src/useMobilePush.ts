@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, DeviceEventEmitter, PermissionsAndroid, Platform} from 'react-native';
-import {device, type ApiRequest} from './diagnosticsApi';
+import {device} from './platform/mobileDevice';
+import {type ApiRequest} from './mobileHttp';
 
 export function useMobilePush(api: ApiRequest, sessionId: string | null, enabled: boolean) {
   const [allowed, setAllowed] = useState<boolean | null>(null);

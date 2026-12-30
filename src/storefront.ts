@@ -16,6 +16,7 @@ export type Branch = {
     longitude?: number | null;
     delivery?: {map_address?: boolean; address_mode_set?: boolean; show_city?: boolean} | null;
     fulfillment_methods?: string[] | null;
+    online_card_prepayment?: boolean;
   };
 };
 export function initialStorefrontBranch(branches: Branch[], savedId: string | null) {
@@ -80,18 +81,7 @@ export type StorefrontSnapshot = {
   revisions?: Record<string, string>;
   valid_until?: string;
 };
-export function readStorefrontCache(raw: string | null, registration: string, branchId: string) {
-  if (!raw) return null;
-  const entry = JSON.parse(raw);
-  const snapshot = entry?.snapshot as StorefrontSnapshot | undefined;
-  if (entry?.version !== 1 || entry.registration !== registration || !Number.isFinite(entry.savedAt) ||
-      snapshot?.selected_branch?.id !== branchId || !Array.isArray(snapshot.branches) ||
-      !Array.isArray(snapshot.menu) || !snapshot.revisions?.menu ||
-      !snapshot.menu.every(category => category && typeof category.id === 'string' && Array.isArray(category.products))) {
-    throw new Error('Сохранённое меню повреждено.');
-  }
-  return {snapshot, savedAt: entry.savedAt as number};
-}
+export {readStorefrontCache} from './menu/storefrontCache.ts';
 
 export type Selection = Record<string, Record<string, number>>;
 
@@ -99,16 +89,7 @@ export function money(kopecks: number): string {
   return `${(kopecks / 100).toLocaleString('ru-RU', {minimumFractionDigits: 0, maximumFractionDigits: 2})} ₽`;
 }
 
-export function mediaUrl(url: string | null | undefined, apiUrl: string): string | undefined {
-  if (!url) return undefined;
-  const match = /^(https?):\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i.exec(url);
-  if (!match || match[2].includes('@')) return undefined;
-  if (match[1].toLowerCase() === 'https') return url;
-  const localApi = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(?:\/|$)/i.test(apiUrl);
-  const localMedia = /^(?:localhost|127\.0\.0\.1)(:\d+)?$/i.exec(match[2]);
-  if (!localApi || !localMedia) return undefined;
-  return `http://127.0.0.1${localMedia[1] ?? ''}${match[3] ?? '/'}${match[4] ?? ''}${match[5] ?? ''}`;
-}
+export {mediaUrl} from './menu/mediaUrl.ts';
 
 export function initialSelection(product: Product): Selection {
   const result: Selection = {};
@@ -184,58 +165,4 @@ export function adjustModifier(
   return {...selection, [group.id]: current};
 }
 
-type Manifest = {revisions: Record<string, string>; valid_until: string};
-type Section<T> = {data: T; revision: string; valid_until: string};
-type StorefrontRequest = <T>(args: {path: string}) => Promise<T>;
-const sections = ['branches', 'stories', 'menu', 'franchise'] as const;
-
-export async function fetchStorefront(
-  request: StorefrontRequest,
-  branchId: string,
-  previous: StorefrontSnapshot | null,
-): Promise<StorefrontSnapshot> {
-  const scope = `branch_id=${encodeURIComponent(branchId)}`;
-  const bootstrap = async () => {
-    const coherent = await request<StorefrontSnapshot>({path: `/client/storefront/v1/bootstrap?${scope}`});
-    if (coherent.selected_branch?.id !== branchId) throw new Error('Филиал не найден');
-    return coherent;
-  };
-  if (previous?.selected_branch?.id !== branchId) return bootstrap();
-  const manifest = await request<Manifest>({path: `/client/storefront/v1/manifest?${scope}`});
-  if (sections.every(name => previous.revisions?.[name] === manifest.revisions[name])) {
-    return {...previous, revisions: manifest.revisions, valid_until: manifest.valid_until};
-  }
-  const entries = await Promise.all(
-    sections.map(async (name) => {
-      if (previous.revisions?.[name] === manifest.revisions[name]) return [name, undefined] as const;
-      const response = await request<Section<unknown>>({
-        path: `/client/storefront/v1/sections/${name}?${scope}`,
-      });
-      return [name, response] as const;
-    }),
-  );
-  const received = Object.fromEntries(entries) as Record<
-    (typeof sections)[number],
-    Section<unknown> | undefined
-  >;
-  const changedDuringFetch = sections.some(
-    (name) => received[name] && received[name]!.revision !== manifest.revisions[name],
-  );
-  const after = await request<Manifest>({path: `/client/storefront/v1/manifest?${scope}`});
-  if (changedDuringFetch || sections.some((name) => after.revisions[name] !== manifest.revisions[name])) {
-    return bootstrap();
-  }
-  if (received.branches) return bootstrap();
-  const branches = previous.branches;
-  const selected = previous.selected_branch;
-  if (!selected) throw new Error('Филиал не найден');
-  return {
-    branches: branches ?? [],
-    selected_branch: selected,
-    stories: (received.stories?.data ?? previous?.stories ?? []) as Story[],
-    menu: (received.menu?.data ?? previous?.menu ?? []) as Category[],
-    franchise: (received.franchise?.data ?? previous?.franchise) as StorefrontSnapshot['franchise'],
-    revisions: manifest.revisions,
-    valid_until: manifest.valid_until,
-  };
-}
+export {fetchStorefront} from './storefrontApi.ts';

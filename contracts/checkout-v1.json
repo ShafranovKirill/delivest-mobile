@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "money_unit": "minor",
+  "rounding": { "max_percent": 50, "expected_points": 1 },
+  "time": { "timezone": "Europe/Moscow", "instant": "2026-11-30T22:00:00Z", "branch_local": "2026-12-01T01:00:00", "cook_by": "2027-01-01T13:15:00" },
+  "cart": {
+    "total_amount": 300,
+    "revision": "revision-v1",
+    "items": [{ "key": "line-v1", "product_id": "product-v1", "name": "Товар", "price": 300, "quantity": 1, "total_price": 300, "modifiers": [] }]
+  },
+  "request": {
+    "fulfillment_type": "pickup",
+    "payment_method": "cash",
+    "customer_phone": "+79990001122",
+    "customer_name": "Иван",
+    "expected_total": 300,
+    "confirmed_payment_total": 300,
+    "cart_revision": "revision-v1"
+  },
+  "retry": {
+    "key": "9ca3138e-dbee-4f4e-91f4-4a764bf3baf3",
+    "same_order_status": "created",
+    "same_order_total": 300,
+    "changed_payload_error": "idempotency_conflict",
+    "stale_revision_error": "cart_changed",
+    "invalid_key_error": "invalid_idempotency_key"
+  }
+}

@@ -1,6 +1,8 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Image} from 'react-native';
-import {ApiError, device, type ApiRequest, type DiagnosticsConfig} from '../diagnosticsApi';
+import {ApiError, type ApiRequest} from '../mobileHttp';
+import {device} from '../platform/mobileDevice';
+import {type DiagnosticsConfig} from '../mobileConfig';
 import {
   fetchStorefront, initialStorefrontBranch, mediaUrl, readStorefrontCache,
   type Branch, type StorefrontSnapshot,

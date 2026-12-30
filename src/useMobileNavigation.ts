@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {Linking} from 'react-native';
-import {ApiError, device, type ApiRequest} from './diagnosticsApi';
+import {ApiError, type ApiRequest} from './mobileHttp';
+import {device} from './platform/mobileDevice';
 import {targetFromLink, type MobileTarget as Target} from './mobileLinks';
 
 type Destination = {title: string; promo?: string};

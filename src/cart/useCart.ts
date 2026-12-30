@@ -1,12 +1,17 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import {ApiError, device, diagnosticStorage} from '../diagnosticsApi';
-import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
-import {deliverySettings, fulfillmentMethods, getQuote} from '../fulfillment/fulfillment';
-import {orderTimes} from '../orderTime';
+import {ApiError} from '../mobileHttp';
+import {device} from '../platform/mobileDevice';
+import type {ApiRequest} from '../mobileHttp';
+import type {DiagnosticsConfig} from '../mobileConfig';
 import {configuredPrice, selectionValid} from '../storefront';
 import type {Branch, Product, Selection, StorefrontSnapshot} from '../storefront';
-import type {useFulfillment} from '../fulfillment/useFulfillment';
+import type {FulfillmentChoice} from '../fulfillment/fulfillment';
+import {currentDraftEpoch, privateStorageWriter, serializeDraftWrite} from './privateDraftStorage';
+import {atBranch, defaults, prepareCheckoutPreview} from './checkoutQuote';
+import type {CheckoutOptions, PaymentConfig, Preview} from './checkoutQuote';
+export type {CheckoutOptions} from './checkoutQuote';
+export {privateStorageWriter, clearPrivateDrafts} from './privateDraftStorage';
 import {
   cartStorageKey, cartStorageScope, changeDraft, changesToCart, checkoutAddress, checkoutStorageKey,
   draftIdentity, emptyDraft, fetchCart, maxSpend, postCheckout, promoMutation, reconcileLine, recoverCheckout, resolveCartAddition, serverLine,
@@ -14,7 +19,7 @@ import {
 } from './cart';
 import type {Order} from '../orders/orders';
 import type {
-  Cart, CartBranchInfo, CartDraft, CheckoutBody, CheckoutPending, DraftLine, Payment, SavedMethod,
+  Cart, CartDraft, CheckoutPending, DraftLine, SavedMethod,
 } from './cart';
 
 type Options = {
@@ -23,23 +28,11 @@ type Options = {
   owner: string;
   online?: boolean;
   branch: Branch | null | undefined;
-  fulfillment: ReturnType<typeof useFulfillment>;
+  fulfillment: {confirmed: FulfillmentChoice | null};
   onOrder: (id: string, confirmationUrl?: string | null) => void;
   onScheduleChanged?: () => void;
 };
 
-type PaymentConfig = {methods: Payment[]; allowSaved: boolean; saved: SavedMethod[]; loyalty: {enabled: boolean; balance: number}};
-export type CheckoutOptions = {
-  payment: Payment;
-  spendStars: boolean;
-  savedMethod: string | null;
-  saveMethod: boolean;
-  time: string | null;
-  comment: string;
-};
-type Preview = {cart: Cart; total: number; delivery: number; stars: number; changes: string[]; body: CheckoutBody; fingerprint: string};
-
-const defaults: PaymentConfig = {methods: [], allowSaved: false, saved: [], loyalty: {enabled: false, balance: 0}};
 const cartConflict = new Set([
   'cart_changed', 'price_changed', 'payment_amount_changed', 'payment_method_disabled',
   'saved_payment_methods_disabled', 'saved_payment_method_not_found', 'saved_payment_method_conflict',
@@ -59,44 +52,6 @@ const requiresNewTotal = new Set(['cart_changed', 'price_changed', 'payment_amou
 const acceptedCartReject = new Set(['product_unavailable', 'modifier_unavailable', 'modifiers_required', 'modifiers_limit', 'modifier_quantity', 'quantity_limit_exceeded', 'stars_unavailable']);
 const paymentNames = ['cash', 'card_offline', 'online'] as const;
 
-const draftEpoch = new Map<string, number>();
-const draftWrites = new Map<string, Promise<unknown>>();
-
-function serializeDraftWrite<T>(scope: string, operation: () => Promise<T>) {
-  const prior = draftWrites.get(scope) ?? Promise.resolve();
-  const next = prior.catch(() => undefined).then(operation);
-  draftWrites.set(scope, next);
-  void next.finally(() => {
-    if (draftWrites.get(scope) === next) draftWrites.delete(scope);
-  }).catch(() => undefined);
-  return next;
-}
-
-export function privateStorageWriter(config: DiagnosticsConfig, owner: string) {
-  const scope = cartStorageScope(config, owner);
-  const epoch = draftEpoch.get(scope) ?? 0;
-  return (key: string, value: string | null) => serializeDraftWrite(scope, async () => {
-    if ((draftEpoch.get(scope) ?? 0) !== epoch) throw new Error('Владелец данных изменился.');
-    await device.write(key, value);
-  });
-}
-
-export async function clearPrivateDrafts(config: DiagnosticsConfig, owner: string) {
-  const scope = cartStorageScope(config, owner);
-  draftEpoch.set(scope, (draftEpoch.get(scope) ?? 0) + 1);
-  await serializeDraftWrite(scope, async () => {
-    await Promise.all([
-      device.clearStoragePrefix(scope + '/'),
-      device.write(diagnosticStorage(config).checkout + '/' + owner, null),
-    ]);
-  });
-}
-
-function atBranch(branch: Branch | undefined | null) {
-  const info = branch?.branch_info as CartBranchInfo | undefined;
-  return {...info, payment_methods: info?.payment_methods ?? ['cash', 'card_offline'] as Payment[]};
-}
-
 function selectedChoices(product: Product, selection: Selection) {
   return (product.modifier_groups ?? []).flatMap(group => group.modifiers
     .filter(modifier => (selection[group.id]?.[modifier.id] ?? 0) > 0)
@@ -112,8 +67,8 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
   const scopedBranch = branchId ? cartStorageKey(config, owner, branchId) : '';
   const pendingKey = checkoutStorageKey(config, owner);
   const scope = cartStorageScope(config, owner);
-  const ownerDraft = useRef({scope, epoch: draftEpoch.get(scope) ?? 0});
-  if (ownerDraft.current.scope !== scope) ownerDraft.current = {scope, epoch: draftEpoch.get(scope) ?? 0};
+  const ownerDraft = useRef({scope, epoch: currentDraftEpoch(scope)});
+  if (ownerDraft.current.scope !== scope) ownerDraft.current = {scope, epoch: currentDraftEpoch(scope)};
   const epoch = ownerDraft.current.epoch;
   const [stored, setStored] = useState<{key: string; value: CartDraft} | null>(null);
   const [operation, setOperation] = useState<{key: string; value: CheckoutPending | null} | null>(null);
@@ -165,7 +120,7 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
 
   const writeOwned = useCallback((key: string, value: string | null) =>
     serializeDraftWrite(scope, async () => {
-      if (!state.current.mounted || ownerDraft.current.scope !== scope || (draftEpoch.get(scope) ?? 0) !== epoch)
+      if (!state.current.mounted || ownerDraft.current.scope !== scope || currentDraftEpoch(scope) !== epoch)
         throw new Error('Владелец корзины изменился.');
       await device.write(key, value);
     }), [epoch, scope]);
@@ -386,73 +341,9 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
     setPaymentState('idle');
   }, [scopedBranch]);
 
-  const prepareSnapshot = useCallback(async (options: CheckoutOptions, initial: CartDraft): Promise<Preview> => {
-    if (!branchId || !fulfillment.confirmed || fulfillment.confirmed.branchId !== branchId)
-      throw new Error('Выберите способ получения.');
-    const chosen = fulfillment.confirmed;
-    const response = await api<StorefrontSnapshot>({path: `/client/storefront/v1/bootstrap?branch_id=${encodeURIComponent(branchId)}`});
-    const selected = response.selected_branch;
-    if (selected?.id !== branchId || !fulfillmentMethods(selected).includes(chosen.mode)) throw new Error('Способ получения больше недоступен.');
-    if (!atBranch(selected).payment_methods.includes(options.payment)) {
-      await refreshPayment().catch(() => undefined);
-      throw new Error('Способ оплаты больше недоступен. Выберите другой.');
-    }
-    const settings = deliverySettings(selected, response.franchise?.address_map);
-    const synced = await sync(initial, true, chosen.mode);
-    const cart = synced.cart!;
-    if (cart.items.every(item => item.gift)) throw new Error('Добавьте товары в корзину.');
-    if (cart.items.some(item => item.unavailable || item.stopped)) throw new Error('Удалите недоступные позиции из корзины.');
-    if (cart.promotions?.some(promo => promo.gift_choice?.available && promo.gift_choice.selected.length < promo.gift_choice.required))
-      throw new Error('Выберите подарки для действующей акции.');
-    const address = chosen.mode === 'delivery' ? chosen.address : null;
-    if (chosen.mode === 'delivery' && (!address?.street?.trim() || (settings.showCity && !address.city?.trim()))) {
-      throw new Error('Уточните адрес доставки.');
-    }
-    const loyalty = options.spendStars
-      ? (await api<{data: PaymentConfig['loyalty']}>({path: `/client/loyalty?branch_id=${encodeURIComponent(branchId)}`})).data
-      : defaults.loyalty;
-    const stars = maxSpend(cart, atBranch(selected), loyalty);
-    const subtotal = cart.total_amount - stars * 100;
-    const quote = address ? await getQuote(api, branchId, address, subtotal, settings.requiresCoordinates) : null;
-    if (chosen.mode === 'delivery' && quote?.status !== 'ok') throw new Error('Доставка недоступна для выбранного адреса или суммы.');
-    const availability = orderTimes(selected.branch_info, chosen.mode, quote?.minutes ?? null, new Date(), cart.prep_minutes);
-    if (!availability.isAvailable(options.time)) {
-      onScheduleChanged?.();
-      throw new Error(availability.paused
-        ? 'Приём заказов временно приостановлен.'
-        : 'Это время недоступно. Выберите другое при оформлении.');
-    }
-    const delivery = quote?.price ?? 0;
-    const total = subtotal + delivery;
-    const body: CheckoutBody = {
-      branch_id: branchId, cart_id: cart.id, cart_revision: cart.revision, expected_total: subtotal,
-      fulfillment_type: chosen.mode, cook_by: options.time, payment_method: options.payment,
-      address: checkoutAddress(address), cash_given: null, comment: options.comment.trim() || null,
-      spend_points: stars || null, confirmed_payment_total: total,
-    };
-    if (options.payment === 'online') {
-      if (options.savedMethod || options.saveMethod) {
-        const capabilities = await api<{saved_payment_methods_enabled?: boolean}>({path: '/client/capabilities'});
-        if (!capabilities.saved_payment_methods_enabled) {
-          await refreshPayment().catch(() => undefined);
-          throw new Error('Сохранённые способы оплаты больше недоступны. Выберите новый способ.');
-        }
-        if (options.savedMethod) {
-          const methods = (await api<{data: SavedMethod[]}>({path: '/client/payment-methods'})).data;
-          if (!methods.some(method => method.id === options.savedMethod)) {
-            await refreshPayment().catch(() => undefined);
-            throw new Error('Сохранённый способ больше недоступен. Выберите другой.');
-          }
-          body.saved_payment_method_id = options.savedMethod;
-        } else {
-          body.save_payment_method = true;
-        }
-      }
-    }
-    const changes = [...(synced.notices ?? [])];
-    if (quote && chosen.quote && quote.price !== chosen.quote.price) changes.push('Изменилась стоимость доставки');
-    return {cart, total, delivery, stars, body, changes, fingerprint: JSON.stringify({body, delivery, total})};
-  }, [api, branchId, fulfillment.confirmed, onScheduleChanged, refreshPayment, sync]);
+  const prepareSnapshot = useCallback((options: CheckoutOptions, initial: CartDraft) =>
+    prepareCheckoutPreview({api, branchId, choice: fulfillment.confirmed, options, initial, sync, refreshPayment, onScheduleChanged}),
+  [api, branchId, fulfillment.confirmed, onScheduleChanged, refreshPayment, sync]);
 
   const replay = useCallback(async (saved: CheckoutPending, firstAttempt = false) => {
     if (!validPending(saved, owner) || state.current.pendingKey !== pendingKey || !state.current.mounted) return false;

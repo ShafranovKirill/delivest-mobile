@@ -13,9 +13,16 @@ function load(name, dependencies = {}) {
   });
   const exports = {};
   runInNewContext(outputText, {
-    exports, require: id => dependencies[id], AbortController, setInterval, clearInterval, setTimeout, clearTimeout,
+    exports, require: id => dependencies[id], Error, AbortController, setInterval, clearInterval, setTimeout, clearTimeout,
   }, {filename: name});
   return exports;
+}
+
+function diagnosticsFixture(device) {
+  const mobileHttp = load('mobileHttp');
+  const platform = {device};
+  const sessionStorage = load('sessionStorage', {'./platform/mobileDevice': platform, './mobileHttp': mobileHttp});
+  return load('diagnosticsApi', {'./platform/mobileDevice': platform, './mobileHttp': mobileHttp, './sessionStorage': sessionStorage});
 }
 
 function hookRuntime() {
@@ -96,10 +103,19 @@ function cartFixture(handler, onScheduleChanged) {
       for (const key of storage.keys()) if (key.startsWith(prefix)) storage.delete(key);
     },
   };
-  const diagnostics = load('diagnosticsApi', {'react-native': {NativeModules: {StageDiagnostics: device}}});
+  const diagnostics = diagnosticsFixture(device);
+  const privateDraftStorage = load('cart/privateDraftStorage', {
+    './cart': model, '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics,
+  });
+  const checkoutQuote = load('cart/checkoutQuote', {
+    '../mobileHttp': diagnostics, '../fulfillment/fulfillment': {...fulfillmentModel, fulfillmentMethods: () => ['pickup']},
+    '../orderTime': {orderTimes}, './cart': model,
+  });
   const cart = load('cart/useCart', {
+    './checkoutQuote': checkoutQuote,
+    './privateDraftStorage': privateDraftStorage,
     './cart': model,
-    '../diagnosticsApi': diagnostics,
+    '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics,
     '../fulfillment/fulfillment': {...fulfillmentModel, fulfillmentMethods: () => ['pickup']},
     '../orderTime': {orderTimes},
     react: runtime.hooks,
@@ -366,7 +382,7 @@ test('a transient push SDK failure preserves the registration, with rotation and
       }},
       DeviceEventEmitter: {addListener: () => ({remove() {}})},
     },
-    './diagnosticsApi': {device},
+    './platform/mobileDevice': {device},
   });
   const api = async request => calls.push([request.method, request.body?.push_token]);
   const render = () => runtime.render(() => useMobilePush(api, 'session', true));
@@ -400,7 +416,7 @@ async function navigationFixture(initialUrl, request) {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => value === null ? storage.delete(key) : storage.set(key, value),
   };
-  const diagnostics = load('diagnosticsApi', {'react-native': {NativeModules: {StageDiagnostics: device}}});
+  const diagnostics = diagnosticsFixture(device);
   const {useMobileNavigation} = load('useMobileNavigation', {
     react: runtime.hooks,
     'react-native': {Linking: {
@@ -411,7 +427,7 @@ async function navigationFixture(initialUrl, request) {
         return {remove() { listener = undefined; }};
       },
     }},
-    './diagnosticsApi': diagnostics,
+    './diagnosticsApi': diagnostics, './mobileHttp': diagnostics, './platform/mobileDevice': {device}, './sessionStorage': diagnostics,
     './mobileLinks': links,
   });
   return {
@@ -423,6 +439,22 @@ async function navigationFixture(initialUrl, request) {
     storage,
   };
 }
+
+test('a product link waits for authorization and resumes with the same destination', async () => {
+  const url = 'https://demo.example/center/product/pizza';
+  const requests = [];
+  const app = await navigationFixture(url, async options => { requests.push(options.path); });
+  app.render({sessionId: null});
+  await tick();
+  app.render({sessionId: null});
+  assert.deepEqual(requests, []);
+  assert.equal(app.render({sessionId: null}).storefrontTarget, null);
+  assert.equal(JSON.parse(app.storage.get('target')).type, 'product');
+  app.render({sessionId: 'session-a'});
+  await tick();
+  assert.equal(app.render().storefrontTarget?.link.type, 'product');
+  assert.deepEqual(requests, []);
+});
 
 test('launch intent and URL event open a campaign once during restoration', async () => {
   const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
@@ -536,10 +568,10 @@ test('catalog restores a saved branch offline and revalidates the same snapshot 
     AppState: {currentState: 'active', addEventListener: () => ({remove() {}})},
     NativeModules: {StageDiagnostics: device},
   };
-  const diagnostics = load('diagnosticsApi', {'react-native': reactNative});
+  const diagnostics = diagnosticsFixture(device);
   const {useCatalog} = load('menu/useCatalog', {
     react: runtime.hooks, 'react-native': reactNative,
-    '../diagnosticsApi': diagnostics, '../storefront': storefront,
+    '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics, '../storefront': storefront,
   });
   const calls = [];
   const api = async ({path}) => {

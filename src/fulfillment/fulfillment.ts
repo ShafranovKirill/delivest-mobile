@@ -1,4 +1,4 @@
-import type {ApiRequest} from '../diagnosticsApi';
+import type {ApiRequest} from '../mobileHttp';
 import type {Branch} from '../storefront';
 
 export type Mode = 'delivery' | 'pickup' | 'dine_in';

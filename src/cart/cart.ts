@@ -1,4 +1,5 @@
-import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
+import type {ApiRequest} from '../mobileHttp';
+import type {DiagnosticsConfig} from '../mobileConfig';
 import type {Address, Mode} from '../fulfillment/fulfillment';
 import type {Order} from '../orders/orders';
 
