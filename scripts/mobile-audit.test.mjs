@@ -13,7 +13,7 @@ function load(name, dependencies = {}) {
   });
   const exports = {};
   runInNewContext(outputText, {
-    exports, require: id => dependencies[id], AbortController, setInterval, clearInterval, setTimeout, clearTimeout,
+    exports, require: id => dependencies[id], Error, AbortController, setInterval, clearInterval, setTimeout, clearTimeout,
   }, {filename: name});
   return exports;
 }
@@ -107,7 +107,12 @@ function cartFixture(handler, onScheduleChanged) {
   const privateDraftStorage = load('cart/privateDraftStorage', {
     './cart': model, '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics,
   });
+  const checkoutQuote = load('cart/checkoutQuote', {
+    '../mobileHttp': diagnostics, '../fulfillment/fulfillment': {...fulfillmentModel, fulfillmentMethods: () => ['pickup']},
+    '../orderTime': {orderTimes}, './cart': model,
+  });
   const cart = load('cart/useCart', {
+    './checkoutQuote': checkoutQuote,
     './privateDraftStorage': privateDraftStorage,
     './cart': model,
     '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics,

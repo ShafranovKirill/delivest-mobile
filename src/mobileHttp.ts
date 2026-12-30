@@ -2,12 +2,15 @@ import type {DiagnosticsConfig} from './mobileConfig';
 export type ApiRequest = ReturnType<typeof diagnosticsApi>;
 
 export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code?: string,
-    public readonly details?: {attempts_left?: number; retry_after?: number},
-  ) {
+  readonly status: number;
+  readonly code?: string;
+  readonly details?: {attempts_left?: number; retry_after?: number};
+
+  constructor(status: number, code?: string, details?: {attempts_left?: number; retry_after?: number}) {
     super(`Сервер ответил HTTP ${status}`);
+    this.status = status;
+    this.code = code;
+    this.details = details;
   }
 }
 
