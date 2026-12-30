@@ -440,6 +440,22 @@ async function navigationFixture(initialUrl, request) {
   };
 }
 
+test('a product link waits for authorization and resumes with the same destination', async () => {
+  const url = 'https://demo.example/center/product/pizza';
+  const requests = [];
+  const app = await navigationFixture(url, async options => { requests.push(options.path); });
+  app.render({sessionId: null});
+  await tick();
+  app.render({sessionId: null});
+  assert.deepEqual(requests, []);
+  assert.equal(app.render({sessionId: null}).storefrontTarget, null);
+  assert.equal(JSON.parse(app.storage.get('target')).type, 'product');
+  app.render({sessionId: 'session-a'});
+  await tick();
+  assert.equal(app.render().storefrontTarget?.link.type, 'product');
+  assert.deepEqual(requests, []);
+});
+
 test('launch intent and URL event open a campaign once during restoration', async () => {
   const campaign = 'd842ddfd-5761-4d85-9e45-108ed7ec0974';
   const url = `https://demo.example/mobile/campaign/${campaign}`;
