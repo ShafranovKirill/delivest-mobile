@@ -26,7 +26,7 @@ function fixture(request, stored = new Map()) {
   };
   const diagnosticsApi = load('diagnosticsApi', {
     './mobileLinks': {},
-    'react-native': {NativeModules: {StageDiagnostics: device}},
+    './platform/mobileDevice': {device},
   });
   const {mobileSession} = load('mobileSession', {'./diagnosticsApi': diagnosticsApi});
   const cleared = [];

@@ -1,4 +1,5 @@
-import {NativeModules} from 'react-native';
+import {device} from './platform/mobileDevice';
+export {device} from './platform/mobileDevice';
 export {targetFromLink} from './mobileLinks';
 
 export type DiagnosticsConfig = {
@@ -10,20 +11,6 @@ export type DiagnosticsConfig = {
   background: string;
   textColor: string;
   primary: string;
-};
-
-export const device = NativeModules.StageDiagnostics as {
-  uuid(): Promise<string>;
-  installationId(): Promise<string>;
-  read(key: string): Promise<string | null>;
-  write(key: string, value: string | null): Promise<void>;
-  clearStoragePrefix(prefix: string): Promise<void>;
-  clearCookies(): Promise<void>;
-  pushToken(): Promise<string | null>;
-  clearPushSession(): Promise<void>;
-  pushFixtureEnabled(): Promise<boolean>;
-  openNotificationSettings(): Promise<void>;
-  notificationsAllowed(): Promise<boolean>;
 };
 
 export class ApiError extends Error {

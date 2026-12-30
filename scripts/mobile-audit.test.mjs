@@ -96,8 +96,12 @@ function cartFixture(handler, onScheduleChanged) {
       for (const key of storage.keys()) if (key.startsWith(prefix)) storage.delete(key);
     },
   };
-  const diagnostics = load('diagnosticsApi', {'react-native': {NativeModules: {StageDiagnostics: device}}});
+  const diagnostics = load('diagnosticsApi', {'./platform/mobileDevice': {device}});
+  const privateDraftStorage = load('cart/privateDraftStorage', {
+    './cart': model, '../diagnosticsApi': diagnostics,
+  });
   const cart = load('cart/useCart', {
+    './privateDraftStorage': privateDraftStorage,
     './cart': model,
     '../diagnosticsApi': diagnostics,
     '../fulfillment/fulfillment': {...fulfillmentModel, fulfillmentMethods: () => ['pickup']},
@@ -400,7 +404,7 @@ async function navigationFixture(initialUrl, request) {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => value === null ? storage.delete(key) : storage.set(key, value),
   };
-  const diagnostics = load('diagnosticsApi', {'react-native': {NativeModules: {StageDiagnostics: device}}});
+  const diagnostics = load('diagnosticsApi', {'./platform/mobileDevice': {device}});
   const {useMobileNavigation} = load('useMobileNavigation', {
     react: runtime.hooks,
     'react-native': {Linking: {
@@ -536,7 +540,7 @@ test('catalog restores a saved branch offline and revalidates the same snapshot 
     AppState: {currentState: 'active', addEventListener: () => ({remove() {}})},
     NativeModules: {StageDiagnostics: device},
   };
-  const diagnostics = load('diagnosticsApi', {'react-native': reactNative});
+  const diagnostics = load('diagnosticsApi', {'./platform/mobileDevice': {device}});
   const {useCatalog} = load('menu/useCatalog', {
     react: runtime.hooks, 'react-native': reactNative,
     '../diagnosticsApi': diagnostics, '../storefront': storefront,

@@ -1,12 +1,14 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import {ApiError, device, diagnosticStorage} from '../diagnosticsApi';
+import {ApiError, device} from '../diagnosticsApi';
 import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
 import {deliverySettings, fulfillmentMethods, getQuote} from '../fulfillment/fulfillment';
 import {orderTimes} from '../orderTime';
 import {configuredPrice, selectionValid} from '../storefront';
 import type {Branch, Product, Selection, StorefrontSnapshot} from '../storefront';
-import type {useFulfillment} from '../fulfillment/useFulfillment';
+import type {FulfillmentChoice} from '../fulfillment/fulfillment';
+import {currentDraftEpoch, privateStorageWriter, serializeDraftWrite} from './privateDraftStorage';
+export {privateStorageWriter, clearPrivateDrafts} from './privateDraftStorage';
 import {
   cartStorageKey, cartStorageScope, changeDraft, changesToCart, checkoutAddress, checkoutStorageKey,
   draftIdentity, emptyDraft, fetchCart, maxSpend, postCheckout, promoMutation, reconcileLine, recoverCheckout, resolveCartAddition, serverLine,
@@ -23,7 +25,7 @@ type Options = {
   owner: string;
   online?: boolean;
   branch: Branch | null | undefined;
-  fulfillment: ReturnType<typeof useFulfillment>;
+  fulfillment: {confirmed: FulfillmentChoice | null};
   onOrder: (id: string, confirmationUrl?: string | null) => void;
   onScheduleChanged?: () => void;
 };
@@ -59,39 +61,6 @@ const requiresNewTotal = new Set(['cart_changed', 'price_changed', 'payment_amou
 const acceptedCartReject = new Set(['product_unavailable', 'modifier_unavailable', 'modifiers_required', 'modifiers_limit', 'modifier_quantity', 'quantity_limit_exceeded', 'stars_unavailable']);
 const paymentNames = ['cash', 'card_offline', 'online'] as const;
 
-const draftEpoch = new Map<string, number>();
-const draftWrites = new Map<string, Promise<unknown>>();
-
-function serializeDraftWrite<T>(scope: string, operation: () => Promise<T>) {
-  const prior = draftWrites.get(scope) ?? Promise.resolve();
-  const next = prior.catch(() => undefined).then(operation);
-  draftWrites.set(scope, next);
-  void next.finally(() => {
-    if (draftWrites.get(scope) === next) draftWrites.delete(scope);
-  }).catch(() => undefined);
-  return next;
-}
-
-export function privateStorageWriter(config: DiagnosticsConfig, owner: string) {
-  const scope = cartStorageScope(config, owner);
-  const epoch = draftEpoch.get(scope) ?? 0;
-  return (key: string, value: string | null) => serializeDraftWrite(scope, async () => {
-    if ((draftEpoch.get(scope) ?? 0) !== epoch) throw new Error('Владелец данных изменился.');
-    await device.write(key, value);
-  });
-}
-
-export async function clearPrivateDrafts(config: DiagnosticsConfig, owner: string) {
-  const scope = cartStorageScope(config, owner);
-  draftEpoch.set(scope, (draftEpoch.get(scope) ?? 0) + 1);
-  await serializeDraftWrite(scope, async () => {
-    await Promise.all([
-      device.clearStoragePrefix(scope + '/'),
-      device.write(diagnosticStorage(config).checkout + '/' + owner, null),
-    ]);
-  });
-}
-
 function atBranch(branch: Branch | undefined | null) {
   const info = branch?.branch_info as CartBranchInfo | undefined;
   return {...info, payment_methods: info?.payment_methods ?? ['cash', 'card_offline'] as Payment[]};
@@ -112,8 +81,8 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
   const scopedBranch = branchId ? cartStorageKey(config, owner, branchId) : '';
   const pendingKey = checkoutStorageKey(config, owner);
   const scope = cartStorageScope(config, owner);
-  const ownerDraft = useRef({scope, epoch: draftEpoch.get(scope) ?? 0});
-  if (ownerDraft.current.scope !== scope) ownerDraft.current = {scope, epoch: draftEpoch.get(scope) ?? 0};
+  const ownerDraft = useRef({scope, epoch: currentDraftEpoch(scope)});
+  if (ownerDraft.current.scope !== scope) ownerDraft.current = {scope, epoch: currentDraftEpoch(scope)};
   const epoch = ownerDraft.current.epoch;
   const [stored, setStored] = useState<{key: string; value: CartDraft} | null>(null);
   const [operation, setOperation] = useState<{key: string; value: CheckoutPending | null} | null>(null);
@@ -165,7 +134,7 @@ export function useCart({api, config, owner, online = true, branch, fulfillment,
 
   const writeOwned = useCallback((key: string, value: string | null) =>
     serializeDraftWrite(scope, async () => {
-      if (!state.current.mounted || ownerDraft.current.scope !== scope || (draftEpoch.get(scope) ?? 0) !== epoch)
+      if (!state.current.mounted || ownerDraft.current.scope !== scope || currentDraftEpoch(scope) !== epoch)
         throw new Error('Владелец корзины изменился.');
       await device.write(key, value);
     }), [epoch, scope]);
