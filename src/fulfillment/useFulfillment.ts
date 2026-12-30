@@ -4,29 +4,16 @@ import {device} from '../platform/mobileDevice';
 import type {ApiRequest} from '../mobileHttp';
 import {
   addressAt, cartChanges, deliverySettings, encodeFulfillmentChoice, fulfillmentMethods, getQuote, getSavedAddresses,
-  hasPoint, loadCart, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor,
+  hasPoint, loadCart, restoreFulfillmentChoice, storeAddress, suggestionsFor,
 } from './fulfillment';
-import type {Address, DeliveryQuote, FulfillmentCart, FulfillmentChoice, Mode} from './fulfillment';
+import type {Address, DeliveryQuote, FulfillmentCart, FulfillmentChoice} from './fulfillment';
 import {branchNotice} from '../orderTime';
+import {customerMethods, manualAddress, isComplete} from './fulfillmentSelection';
+import type {CustomerMode} from './fulfillmentSelection';
 import type {Branch, StorefrontSnapshot} from '../storefront';
 
 type Options = {addressMap?: boolean | null; branchRevision?: string; addressSelectionKey?: string; writePrivate?: typeof device.write};
-type CustomerMode = Exclude<Mode, 'dine_in'>;
-
-function customerMethods(branch: Branch | null | undefined): CustomerMode[] {
-  return fulfillmentMethods(branch).filter((mode): mode is CustomerMode => mode !== 'dine_in');
-}
 const defaultMessage = 'Не удалось обновить условия получения. Попробуйте ещё раз.';
-
-function manualAddress(text: string): Address | null {
-  const label = text.trim();
-  if (!label) return null;
-  return {label, ...splitStreetLine(label), latitude: null, longitude: null};
-}
-
-function isComplete(address: Address, requiresCoordinates: boolean) {
-  return requiresCoordinates ? hasPoint(address) && !!address.street && !!address.house : !!address.street;
-}
 
 export function useFulfillment(
   api: ApiRequest,
