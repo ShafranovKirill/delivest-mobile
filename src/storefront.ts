@@ -81,18 +81,7 @@ export type StorefrontSnapshot = {
   revisions?: Record<string, string>;
   valid_until?: string;
 };
-export function readStorefrontCache(raw: string | null, registration: string, branchId: string) {
-  if (!raw) return null;
-  const entry = JSON.parse(raw);
-  const snapshot = entry?.snapshot as StorefrontSnapshot | undefined;
-  if (entry?.version !== 1 || entry.registration !== registration || !Number.isFinite(entry.savedAt) ||
-      snapshot?.selected_branch?.id !== branchId || !Array.isArray(snapshot.branches) ||
-      !Array.isArray(snapshot.menu) || !snapshot.revisions?.menu ||
-      !snapshot.menu.every(category => category && typeof category.id === 'string' && Array.isArray(category.products))) {
-    throw new Error('Сохранённое меню повреждено.');
-  }
-  return {snapshot, savedAt: entry.savedAt as number};
-}
+export {readStorefrontCache} from './menu/storefrontCache.ts';
 
 export type Selection = Record<string, Record<string, number>>;
 
@@ -100,16 +89,7 @@ export function money(kopecks: number): string {
   return `${(kopecks / 100).toLocaleString('ru-RU', {minimumFractionDigits: 0, maximumFractionDigits: 2})} ₽`;
 }
 
-export function mediaUrl(url: string | null | undefined, apiUrl: string): string | undefined {
-  if (!url) return undefined;
-  const match = /^(https?):\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i.exec(url);
-  if (!match || match[2].includes('@')) return undefined;
-  if (match[1].toLowerCase() === 'https') return url;
-  const localApi = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(?:\/|$)/i.test(apiUrl);
-  const localMedia = /^(?:localhost|127\.0\.0\.1)(:\d+)?$/i.exec(match[2]);
-  if (!localApi || !localMedia) return undefined;
-  return `http://127.0.0.1${localMedia[1] ?? ''}${match[3] ?? '/'}${match[4] ?? ''}${match[5] ?? ''}`;
-}
+export {mediaUrl} from './menu/mediaUrl.ts';
 
 export function initialSelection(product: Product): Selection {
   const result: Selection = {};
