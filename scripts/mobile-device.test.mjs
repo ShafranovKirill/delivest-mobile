@@ -19,4 +19,5 @@ test('native capabilities are selected through the platform adapter', async () =
   assert.equal(exports.deviceFromNativeModules({StageDiagnostics: substitute}), substitute);
   assert.equal(await exports.deviceFromNativeModules({StageDiagnostics: substitute}).installationId(), 'substitute');
   assert.equal(exports.device.installationId(), 'default');
+  await assert.rejects(exports.deviceFromNativeModules({}).read('session'), /bridge is unavailable/);
 });

@@ -4,7 +4,7 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {Image, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {CheckIcon} from '../CheckIcon';
-import type {ApiRequest} from '../diagnosticsApi';
+import type {ApiRequest} from '../mobileHttp';
 import {formatDeliveryAddress, getQuote, type Address, type DeliveryQuote} from '../fulfillment/fulfillment';
 import {getDocument, type DocumentKind} from '../profile/profile';
 import {orderTimes} from '../orderTime';

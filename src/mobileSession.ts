@@ -1,4 +1,6 @@
-import {ApiError, device, restoreSession, saveSession, type ApiRequest, type Session} from './diagnosticsApi';
+import {ApiError, type ApiRequest} from './mobileHttp';
+import {device} from './platform/mobileDevice';
+import {restoreSession, saveSession, type Session} from './sessionStorage';
 
 export function mobileSession(
   api: ApiRequest,

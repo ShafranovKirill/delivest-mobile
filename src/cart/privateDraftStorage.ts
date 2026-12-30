@@ -1,5 +1,6 @@
-import {device, diagnosticStorage} from '../diagnosticsApi';
-import type {DiagnosticsConfig} from '../diagnosticsApi';
+import {device} from '../platform/mobileDevice';
+import {diagnosticStorage} from '../sessionStorage';
+import type {DiagnosticsConfig} from '../mobileConfig';
 import {cartStorageScope} from './cart';
 
 const draftEpoch = new Map<string, number>();

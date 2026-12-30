@@ -1,7 +1,9 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import {ApiError, device} from '../diagnosticsApi';
-import type {ApiRequest, DiagnosticsConfig} from '../diagnosticsApi';
+import {ApiError} from '../mobileHttp';
+import {device} from '../platform/mobileDevice';
+import type {ApiRequest} from '../mobileHttp';
+import type {DiagnosticsConfig} from '../mobileConfig';
 import {deliverySettings, fulfillmentMethods, getQuote} from '../fulfillment/fulfillment';
 import {orderTimes} from '../orderTime';
 import {configuredPrice, selectionValid} from '../storefront';

@@ -14,8 +14,16 @@ export type MobileDevice = {
   notificationsAllowed(): Promise<boolean>;
 };
 
+const unavailable = () => Promise.reject(new Error('Native mobile bridge is unavailable on this platform.'));
+const noDevice: MobileDevice = {
+  uuid: unavailable, installationId: unavailable, read: unavailable, write: unavailable,
+  clearStoragePrefix: unavailable, clearCookies: unavailable, pushToken: unavailable,
+  clearPushSession: unavailable, pushFixtureEnabled: unavailable,
+  openNotificationSettings: unavailable, notificationsAllowed: unavailable,
+};
+
 export function deviceFromNativeModules(modules: typeof NativeModules): MobileDevice {
-  return modules.StageDiagnostics as MobileDevice;
+  return (modules.StageDiagnostics as MobileDevice | undefined) ?? noDevice;
 }
 
 export const device = deviceFromNativeModules(NativeModules);

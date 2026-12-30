@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import {device} from '../diagnosticsApi';
-import type {ApiRequest} from '../diagnosticsApi';
+import {device} from '../platform/mobileDevice';
+import type {ApiRequest} from '../mobileHttp';
 import {
   addressAt, cartChanges, deliverySettings, encodeFulfillmentChoice, fulfillmentMethods, getQuote, getSavedAddresses,
   hasPoint, loadCart, restoreFulfillmentChoice, splitStreetLine, storeAddress, suggestionsFor,

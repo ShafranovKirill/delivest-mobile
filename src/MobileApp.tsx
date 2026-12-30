@@ -12,14 +12,10 @@ import {
   View,
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
-import {
-  ApiError,
-  device,
-  diagnosticsApi,
-  diagnosticStorage,
-  type DiagnosticsConfig,
-  type Session,
-} from './diagnosticsApi';
+import {ApiError, diagnosticsApi} from './mobileHttp';
+import {device} from './platform/mobileDevice';
+import {diagnosticStorage, type Session} from './sessionStorage';
+import {type DiagnosticsConfig} from './mobileConfig';
 import {Brand, formatPhone, PrimaryButton, styles} from './loginUi';
 import {mobileSession, writeChallenge, type Challenge, type Confirmation} from './mobileSession';
 import {BasketLoader} from './BasketLoader';

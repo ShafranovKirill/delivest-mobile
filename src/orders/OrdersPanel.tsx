@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Alert, AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
-import {ApiError, type ApiRequest, type DiagnosticsConfig} from '../diagnosticsApi';
+import {ApiError, type ApiRequest} from '../mobileHttp';
+import {type DiagnosticsConfig} from '../mobileConfig';
 import {
   activeOrders, cancelOrder, deleteMethod, guestOrderStatus, guestOrderTiming, guestPaymentStatus, orderAddressLines,
   orderHistory, orderPayment, paymentAction, paymentUrl, readOrder, savedMethods, subscribeToOrders, terminalOrder,

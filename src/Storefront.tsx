@@ -14,7 +14,8 @@ import {
   type ViewProps,
 } from 'react-native';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
-import type {ApiRequest, DiagnosticsConfig} from './diagnosticsApi';
+import type {ApiRequest} from './mobileHttp';
+import type {DiagnosticsConfig} from './mobileConfig';
 import {BranchPicker} from './menu/BranchPicker';
 import {MenuScreen} from './menu/MenuScreen';
 import {Photo} from './menu/Photo';

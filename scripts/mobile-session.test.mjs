@@ -24,11 +24,13 @@ function fixture(request, stored = new Map()) {
     write: async (key, value) => (value === null ? stored.delete(key) : stored.set(key, value)),
     uuid: async () => `rotation-${++rotation}`,
   };
+  const mobileHttp = load('mobileHttp', {});
+  const platform = {device};
+  const sessionStorage = load('sessionStorage', {'./platform/mobileDevice': platform, './mobileHttp': mobileHttp});
   const diagnosticsApi = load('diagnosticsApi', {
-    './mobileLinks': {},
-    './platform/mobileDevice': {device},
+    './mobileLinks': {}, './platform/mobileDevice': platform, './mobileHttp': mobileHttp, './sessionStorage': sessionStorage,
   });
-  const {mobileSession} = load('mobileSession', {'./diagnosticsApi': diagnosticsApi});
+  const {mobileSession} = load('mobileSession', {'./mobileHttp': mobileHttp, './platform/mobileDevice': platform, './sessionStorage': sessionStorage});
   const cleared = [];
   const auth = mobileSession(
     (options) => request(options, diagnosticsApi.ApiError),

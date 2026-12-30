@@ -18,6 +18,13 @@ function load(name, dependencies = {}) {
   return exports;
 }
 
+function diagnosticsFixture(device) {
+  const mobileHttp = load('mobileHttp');
+  const platform = {device};
+  const sessionStorage = load('sessionStorage', {'./platform/mobileDevice': platform, './mobileHttp': mobileHttp});
+  return load('diagnosticsApi', {'./platform/mobileDevice': platform, './mobileHttp': mobileHttp, './sessionStorage': sessionStorage});
+}
+
 function hookRuntime() {
   let index = 0;
   let effects = [];
@@ -96,14 +103,14 @@ function cartFixture(handler, onScheduleChanged) {
       for (const key of storage.keys()) if (key.startsWith(prefix)) storage.delete(key);
     },
   };
-  const diagnostics = load('diagnosticsApi', {'./platform/mobileDevice': {device}});
+  const diagnostics = diagnosticsFixture(device);
   const privateDraftStorage = load('cart/privateDraftStorage', {
-    './cart': model, '../diagnosticsApi': diagnostics,
+    './cart': model, '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics,
   });
   const cart = load('cart/useCart', {
     './privateDraftStorage': privateDraftStorage,
     './cart': model,
-    '../diagnosticsApi': diagnostics,
+    '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics,
     '../fulfillment/fulfillment': {...fulfillmentModel, fulfillmentMethods: () => ['pickup']},
     '../orderTime': {orderTimes},
     react: runtime.hooks,
@@ -370,7 +377,7 @@ test('a transient push SDK failure preserves the registration, with rotation and
       }},
       DeviceEventEmitter: {addListener: () => ({remove() {}})},
     },
-    './diagnosticsApi': {device},
+    './platform/mobileDevice': {device},
   });
   const api = async request => calls.push([request.method, request.body?.push_token]);
   const render = () => runtime.render(() => useMobilePush(api, 'session', true));
@@ -404,7 +411,7 @@ async function navigationFixture(initialUrl, request) {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => value === null ? storage.delete(key) : storage.set(key, value),
   };
-  const diagnostics = load('diagnosticsApi', {'./platform/mobileDevice': {device}});
+  const diagnostics = diagnosticsFixture(device);
   const {useMobileNavigation} = load('useMobileNavigation', {
     react: runtime.hooks,
     'react-native': {Linking: {
@@ -415,7 +422,7 @@ async function navigationFixture(initialUrl, request) {
         return {remove() { listener = undefined; }};
       },
     }},
-    './diagnosticsApi': diagnostics,
+    './diagnosticsApi': diagnostics, './mobileHttp': diagnostics, './platform/mobileDevice': {device}, './sessionStorage': diagnostics,
     './mobileLinks': links,
   });
   return {
@@ -540,10 +547,10 @@ test('catalog restores a saved branch offline and revalidates the same snapshot 
     AppState: {currentState: 'active', addEventListener: () => ({remove() {}})},
     NativeModules: {StageDiagnostics: device},
   };
-  const diagnostics = load('diagnosticsApi', {'./platform/mobileDevice': {device}});
+  const diagnostics = diagnosticsFixture(device);
   const {useCatalog} = load('menu/useCatalog', {
     react: runtime.hooks, 'react-native': reactNative,
-    '../diagnosticsApi': diagnostics, '../storefront': storefront,
+    '../diagnosticsApi': diagnostics, '../mobileHttp': diagnostics, '../platform/mobileDevice': {device}, '../sessionStorage': diagnostics, '../storefront': storefront,
   });
   const calls = [];
   const api = async ({path}) => {

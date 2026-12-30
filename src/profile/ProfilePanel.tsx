@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Image, Linking, Pressable, ScrollView, Switch, Text, View, type ImageSourcePropType} from 'react-native';
-import type {ApiRequest} from '../diagnosticsApi';
+import type {ApiRequest} from '../mobileHttp';
 import type {useMobilePush} from '../useMobilePush';
 import type {Branch} from '../storefront';
 import {

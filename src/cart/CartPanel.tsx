@@ -8,7 +8,7 @@ import {getQuote} from '../fulfillment/fulfillment';
 import type {useFulfillment} from '../fulfillment/useFulfillment';
 import type {useCart} from './useCart';
 import {cartQuantityLabel, promoErrorMessage, type Cart, type DraftLine} from './cart';
-import type {ApiRequest} from '../diagnosticsApi';
+import type {ApiRequest} from '../mobileHttp';
 import {CheckoutForm, CheckoutSheet} from './CheckoutForm';
 import {getRunningPromotions} from '../profile/profile';
 import {useProfileResource} from '../profile/ProfileLayout';

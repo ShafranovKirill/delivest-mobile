@@ -93,6 +93,40 @@ test('socket join and canonical refresh ignore duplicate events for the same ord
   assert.equal(connection.closed, true);
 });
 
+test('late event from a replaced socket cannot refresh an order', async () => {
+  const OriginalSocket = globalThis.WebSocket;
+  const sockets = [];
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { sockets.push(this); }
+    send() {}
+    close() { this.closed = true; }
+    deliver(packet) { this.onmessage({data: JSON.stringify(packet)}); }
+  }
+  globalThis.WebSocket = FakeSocket;
+  const updates = [];
+  const close = subscribeToOrders({
+    api: async () => ({data: {token: 'one'}}), apiUrl: 'https://api.example.test',
+    onReady: () => {}, onUpdate: id => updates.push(id), tokenDenied: () => false,
+  });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    const old = sockets[0];
+    old.onclose();
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.equal(sockets.length, 2);
+    old.deliver(['1', null, 'orders', 'order', {v: 1, order: {id: 'stale'}}]);
+    assert.deepEqual(updates, []);
+    sockets[1].deliver(['2', '2', 'orders', 'phx_reply', {status: 'ok'}]);
+    sockets[1].deliver(['2', null, 'orders', 'order', {v: 1, order: {id: 'fresh'}}]);
+    assert.deepEqual(updates, [undefined, 'fresh']);
+  } finally {
+    close();
+    globalThis.WebSocket = OriginalSocket;
+  }
+});
+
 test('delivery details show the complete saved order address and both comments', () => {
   const response = {fulfillment_type: 'delivery', comment: 'Без лука', address: {
     formatted: 'Москва, Большая Ордынка, 1', apartment: '12', entrance: '2', floor: '4',

@@ -1,4 +1,4 @@
-import type {ApiRequest} from '../diagnosticsApi';
+import type {ApiRequest} from '../mobileHttp';
 import type {Order} from './orders';
 
 type Envelope<T> = {data: T};
